@@ -74,7 +74,7 @@ done
 [[ -n "$health" ]] || fail 'Argo CD /healthz did not become healthy within 60s'
 api_version=$(curl -ksSf --connect-timeout 2 --max-time 4 "https://127.0.0.1:$PORT/api/version" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("Version", d.get("version", "unknown")))')
-printf 'Argo CD API healthy (version %s); no Git repo configured and no sync performed.\n' "$api_version"
+printf 'Argo CD API healthy (version %s); sync demo lives in the argo-demo Application (infra/argo/demo).\n' "$api_version"
 cleanup
 trap - EXIT
 
