@@ -270,7 +270,7 @@ kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-586
   logs deploy/cnpj-intel-5861-dag-processor -c dag-processor | grep 'DAG bundles loaded'
 ```
 
-**Na tela:** o `kwargs` com `classpath`, `tracking_ref: master`, `subdir: dags`, `repo_url: file:///opt/course/dag-origin/repo.git`; no log, `DAG bundles loaded: cnpj-git` e `Connection not found but repo_url provided, continuing without Airflow connection … git_conn_id=None`. **Erro provável:** nenhum bundle carregado = `tracking_ref` diferente do branch (`git branch --show-current`); no kind, o caminho dentro do nó é `/opt/course/dag-origin/repo.git`, não o do host.
+**Na tela:** o `kwargs` com `classpath`, `tracking_ref: main`, `subdir: dags`, `repo_url: file:///opt/course/dag-origin/repo.git`; no log, `DAG bundles loaded: cnpj-git` e `Connection not found but repo_url provided, continuing without Airflow connection … git_conn_id=None`. **Erro provável:** nenhum bundle carregado = `tracking_ref` diferente do branch (`git branch --show-current`); no kind, o caminho dentro do nó é `/opt/course/dag-origin/repo.git`, não o do host.
 
 ## Aula 3.3 — imagem da pipeline e o hostPath
 
@@ -683,7 +683,7 @@ kind: Application
 metadata: {name: argo-demo, namespace: argocd}
 spec:
   project: default
-  source: {repoURL: 'file:///opt/course/dag-origin/repo.git', targetRevision: master, path: infra/argo/demo}
+  source: {repoURL: 'file:///opt/course/dag-origin/repo.git', targetRevision: main, path: infra/argo/demo}
   destination: {server: https://kubernetes.default.svc, namespace: argo-demo}
   syncPolicy: {syncOptions: [CreateNamespace=true], automated: {prune: false, selfHeal: false}}
 YAML

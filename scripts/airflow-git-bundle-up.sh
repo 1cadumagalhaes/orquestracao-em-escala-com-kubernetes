@@ -25,7 +25,7 @@ for node in "$CLUSTER-control-plane" "$CLUSTER-worker"; do
 done
 mkdir -p "$(dirname "$ORIGIN")"
 if [[ -e "$ORIGIN" ]]; then
-  current="$(git --git-dir="$ORIGIN" rev-parse --verify 'refs/heads/master^{commit}' 2>/dev/null || true)"
+  current="$(git --git-dir="$ORIGIN" rev-parse --verify 'refs/heads/main^{commit}' 2>/dev/null || true)"
   if [[ ! -d "$ORIGIN" || "$current" != "$SHA" ]]; then
     # Derived cache: a newer commit must not wedge the two-command path.
     printf 'Refreshing local bare mirror (was %s, expected %s).\n' "${current:-absent}" "$SHA"
@@ -39,7 +39,7 @@ else
   tmp="$ORIGIN.tmp.$$"
   trap 'rm -rf "$tmp"' EXIT
   git clone --bare --no-local "$ROOT" "$tmp"
-  [[ "$(git --git-dir="$tmp" rev-parse --verify 'refs/heads/master^{commit}')" == "$SHA" ]] || { echo "bare mirror SHA mismatch" >&2; exit 2; }
+  [[ "$(git --git-dir="$tmp" rev-parse --verify 'refs/heads/main^{commit}')" == "$SHA" ]] || { echo "bare mirror SHA mismatch" >&2; exit 2; }
   git --git-dir="$tmp" pack-refs --all --prune
   [[ -f "$tmp/packed-refs" ]] || { echo "expected packed-refs missing" >&2; exit 2; }
   git --git-dir="$tmp" config --remove-section remote.origin 2>/dev/null || true
