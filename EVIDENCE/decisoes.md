@@ -167,3 +167,11 @@ Digest:    sha256:740da888bf8367e75e6db8c8cd62c4d7b4e6744cdf0e9b53bf4467458f8dad
 **Divergências intencionais.** A referência usa factory/geração e a imagem Airflow 3.4.0. A prova local usa TaskFlow explícita, `refs_mode=synthetic`, zero retries (não há falha transitória a mascarar) e a imagem exigida pelo chart 1.20.0. Não foram copiadas dependências ou rotinas de deploy da referência. O suporte arm64 foi conferido nos índices, não em execução nativa.
 
 **Uso na gravação.** `scripts/up.sh` chama `scripts/kind-up.sh`, que renderiza `infra/kind/kind-config.yaml` para `.local/kind/cluster.yaml` e executa `kind create cluster` com esse arquivo. O YAML com `__DAGS_PATH__` não é o arquivo a passar diretamente ao kind. O segundo comando é `scripts/down.sh`; ele apaga apenas o kind que possui os binds desta cópia e os arquivos de setup locais. Os blocos 4, 5–6 e Argo ficam em scripts separados para que o caminho de dois comandos da aula 3 não os instale implicitamente.
+
+## Renomeação do repositório — 2026-12-03 00:42 BRT
+
+- **Nome antigo:** `/home/cadu/work/alura/5861-cnpj-intel` (provisório, com o código do curso)
+- **Nome novo:** `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`
+- **Motivo:** o diretório passa a usar o nome da classe, sem o número da disciplina.
+- **Consequência:** o cluster kind foi apagado antes do `mv` e recriado depois, porque os nós guardam `extraMounts` com caminho absoluto para `dags/`. O `KUBECONFIG` continua em `.local/kind/kubeconfig`, agora dentro do novo caminho. O `.git` foi movido junto; não há remote, push ou tag.
+- **Registro histórico:** os caminhos `/home/cadu/work/alura/5861-cnpj-intel` que aparecem dentro de `EVIDENCE/` são saídas literais de antes da renomeação e foram preservados; ver [RENOMEACAO.md](RENOMEACAO.md).

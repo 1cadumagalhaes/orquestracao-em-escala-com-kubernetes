@@ -4,6 +4,7 @@ Laboratório local **linux/amd64**: de um mês da base aberta de CNPJ da Receita
 
 - [`DESIGN.md`](DESIGN.md): contrato da CLI, grão e regras de qualidade.
 - [`EVIDENCE/pipeline.md`](EVIDENCE/pipeline.md): prova do mês integral `2026-11` no desktop.
+- [`EVIDENCE/RENOMEACAO.md`](EVIDENCE/RENOMEACAO.md): o caminho antigo `5861-cnpj-intel` que aparece em EVIDENCE é registro histórico.
 - [`EVIDENCE/airflow-3.4.0.md`](EVIDENCE/airflow-3.4.0.md): cold boot do kind, chart 1.22.0, migração e UI.
 - [`EVIDENCE/airflow-cnpj.md`](EVIDENCE/airflow-cnpj.md): GitDagBundle e run mapeado com 8 pods no recorte real.
 - [`EVIDENCE/keda.md`](EVIDENCE/keda.md): fila PostgreSQL com dois jobs concluídos e escala `0 → 2 → 0`.
