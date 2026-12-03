@@ -7,7 +7,7 @@ Rode do diretório `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`
 | Item | Estado | Prova |
 |---|---|---|
 | 1.1 inventário | **verificado** | 23 ZIPs, [pipeline.md](EVIDENCE/pipeline.md) |
-| 1.2 silver/gold/mart pela CLI | **a validar** com DuckDB `2.0.0` no host | prova histórica com `1.4.4`; pods com `2.0.0` deram as mesmas contagens |
+| 1.2 silver/gold/mart pela CLI | **verificado** hoje com DuckDB `2.0.0` | contagens idênticas à prova com `1.4.4` |
 | 2.x cluster e fundamentos | **verificado** | [fundamentos.md](EVIDENCE/fundamentos.md) |
 | 3.1 helm, migração, UI | **verificado** hoje | [airflow-3.4.0.md](EVIDENCE/airflow-3.4.0.md) |
 | 3.2 bundle Git | **verificado** hoje | [airflow-cnpj.md](EVIDENCE/airflow-cnpj.md) |
@@ -38,7 +38,7 @@ uv run --locked cnpj-intel --root .local/receita --month 2026-11 --offline mart
 
 **Na tela (mês de `2026-11`):** silver com 23 arquivos, **71.068.586** empresas e **74.373.417** estabelecimentos; gold `rows=74373417 unmatched=0 conflicts=51`; mart `rows=551947`. A soma do mart conserva os `74373417` estabelecimentos e os `28654378` ativos. **Erro provável:** `Gold join changed row count` = versão anterior à correção da chave de empresa duplicada; não desative a checagem. `Invalid Input Error` na leitura do CSV = `quote`/`escape` do parser do DuckDB; use o `read_csv` do pacote, não um parser próprio.
 
-**A validar:** esta sequência no host com DuckDB `2.0.0`. A execução registrada em [pipeline.md](EVIDENCE/pipeline.md) usou `1.4.4`; os mesmos passos rodaram dentro dos pods com `2.0.0` e produziram as mesmas contagens, mas não pela CLI do host.
+**A validar:** nada. Rodado neste host com DuckDB `2.0.0` em 03/12, mesma competência e mesmos ZIPs: 23 arquivos, **71.068.586** empresas, **74.373.417** estabelecimentos, gold `rows=74373417 unmatched=0 conflicts=51` (`198,171 s`) e mart `rows=551947` (`22,24 s`). As contagens são **idênticas** às da execução com `1.4.4`; os bytes dos Parquets diferem ~0,2% (`1.308.103.807` no gold, antes `1.305.815.707`), que é encoding/compressão entre versões, não linha a mais ou a menos. Não compare sha256 de arquivo entre versões do DuckDB.
 
 ## Aula 2.x — cluster, Pod, Job, CronJob e OOM
 
