@@ -65,3 +65,7 @@ $ systemctl --user show alura-5861-argo34-final -p Result -p ExecMainStatus
 Result=success
 ExecMainStatus=0
 ```
+
+## Correção posterior — o sync da Application **foi** executado
+
+A frase `no Git repo configured and no sync performed` vale para o `argo-smoke.sh` e para o estado de 03/12 05:09, não para o cluster depois disso. Em **03/12 14:52 UTC** a `Application argo-demo` sincronizou de verdade: `Synced Healthy bbe4103fc60b4ce1bdac236d993a92563f50879a`, com `PHASE=Succeeded`. O caminho percorrido — `SYNC=Unknown` com `ComparisonError … repository not found`, o `hostPath` preso ao inode antigo e o `rollout restart` que consertou — está em [argo-sync.md](argo-sync.md).
