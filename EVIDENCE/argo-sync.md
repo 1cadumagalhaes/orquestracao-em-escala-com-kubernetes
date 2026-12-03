@@ -114,3 +114,78 @@ Objetivo: a tela fechar com `REVISION` igual ao `HEAD` do repositório do curso,
 7. commit final do registro — o `HEAD` muda de novo, então os passos 2 a 4 são repetidos uma última vez, sem novo commit.
 
 Os SHAs e as saídas literais de cada passo estão na seção 7, preenchida depois da execução.
+
+## 7. Execução do realinhamento — VERIFICADO
+
+`HEAD` no início do ciclo: `1e53f0c`. O commit do registro criou `9c0783310d896e53e088202eead2fc04f4bf7c05`.
+
+```text
+$ bash scripts/airflow-git-bundle-up.sh
+Refreshing local bare mirror (was bbe4103fc60b4ce1bdac236d993a92563f50879a, expected 9c0783310d896e53e088202eead2fc04f4bf7c05).
+Cloning into bare repository '/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes/.local/dag-origin/repo.git.tmp.4136145'...
+Refreshing origin on cnpj-intel-5861-control-plane from 9c0783310d896e53e088202eead2fc04f4bf7c05.
+Refreshing origin on cnpj-intel-5861-worker from 9c0783310d896e53e088202eead2fc04f4bf7c05.
+Seeded committed GitDagBundle origin 9c0783310d896e53e088202eead2fc04f4bf7c05 on both kind nodes.
+Release "cnpj-intel-5861" has been upgraded. Happy Helming!
+NAME: cnpj-intel-5861
+LAST DEPLOYED: Thu Dec  3 12:03:44 2026
+NAMESPACE: airflow
+STATUS: deployed
+REVISION: 9
+DESCRIPTION: Upgrade complete
+TEST SUITE: None
+deployment "cnpj-intel-5861-api-server" successfully rolled out
+Airflow ready: http://127.0.0.1:18080 (NodePort 30080).
+exit=0
+
+$ docker exec cnpj-intel-5861-worker cat /opt/course/dag-origin/repo.git/packed-refs
+# pack-refs with: peeled fully-peeled sorted 
+9c0783310d896e53e088202eead2fc04f4bf7c05 refs/heads/master
+
+$ docker exec cnpj-intel-5861-worker git --git-dir=/opt/course/dag-origin/repo.git rev-parse HEAD
+OCI runtime exec failed: exec failed: unable to start container process: exec: "git": executable file not found in $PATH
+exit=127
+```
+
+O nó do kind não tem `git` no PATH, então a leitura do ref foi pelo `packed-refs` — que é o arquivo que o próprio script valida por `sha256sum` antes de declarar sucesso. Os dois caminhos apontam para `9c07833`.
+
+```text
+$ kubectl -n argocd rollout restart deploy/argocd-repo-server
+deployment.apps/argocd-repo-server restarted
+$ kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s
+Waiting for deployment "argocd-repo-server" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "argocd-repo-server" rollout to finish: 1 old replicas are pending termination...
+deployment "argocd-repo-server" successfully rolled out
+exit=0
+
+$ kubectl -n argocd annotate application argo-demo argocd.argoproj.io/refresh=normal --overwrite
+application.argoproj.io/argo-demo annotated
+
+$ kubectl -n argocd get application argo-demo -o wide
+NAME        SYNC STATUS   HEALTH STATUS   REVISION                                   PROJECT
+argo-demo   Synced        Healthy         9c0783310d896e53e088202eead2fc04f4bf7c05   default
+
+$ kubectl -n argocd get application argo-demo -o jsonpath='{.status.sync.status}{" "}{.status.health.status}{" "}{.status.sync.revision}{" "}{.status.operationState.phase}'
+Synced Healthy 9c0783310d896e53e088202eead2fc04f4bf7c05 Succeeded
+```
+
+## 8. DAG revalidada depois do restart — VERIFICADO
+
+`cnpj_market`, modo demo, disparada no Airflow do kind. Os oito pods do run (1 source, 5 silver, gold, mart) terminaram `Succeeded`.
+
+```text
+$ airflow dags trigger cnpj_market --run-id cnpj-head-9c07833 --conf '{"month":"2026-11","mode":"demo"}'
+
+$ airflow dags list-runs cnpj_market -o table
+cnpj_market | cnpj-head-9c07833             | success | 2026-12-03T15:04:45.663845+00:00 | | 2026-12-03T15:04:46.449958+00:00 | 2026-12-03T15:05:40.209873+00:00
+cnpj_market | cnpj-live-head-20261203040551 | success | 2026-12-03T04:05:53.436679+00:00 | | 2026-12-03T04:05:54.532139+00:00 | 2026-12-03T04:06:46.653078+00:00
+
+$ kubectl -n airflow logs cnpj-market-build-gold-114sdl77 -c base | grep 'Returned value'
+Returned value was: {'file': '/cnpj-data/demo/gold/month=2026-11/establishments.parquet', 'rows': 384, 'unmatched': 0, 'conflicts': 0, 'seconds': 0.033, 'bytes': 21404}
+$ kubectl -n airflow logs cnpj-market-build-mart-ypyd4w74 -c base | grep 'Returned value'
+Returned value was: {'file': '/cnpj-data/demo/mart/month=2026-11/establishments.parquet', 'rows': 310, 'seconds': 0.029, 'bytes': 4845}
+```
+
+## 9. O que o realinhamento não muda
+
+O bundle do Airflow não precisou de restart manual: `airflow-git-bundle-up.sh` roda `scripts/airflow-up.sh` no fim e o `dag-processor` reprocessa a partir do bare novo. O commit final do guia muda o `HEAD` outra vez; a seção 6 declara a ordem para recompô-lo — e o `REVISION` da tela só é o `HEAD` enquanto o bare estiver no commit atual, que é exatamente o que a seção 6 mede.
