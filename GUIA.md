@@ -44,21 +44,18 @@ uv run --locked cnpj-intel --root .local/receita --month 2026-11 --offline mart
 
 ### 2.2 — cluster e recursos
 
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ grep -n 'up\.sh' GUIA.md | head
-46:bash scripts/kind-up.sh
-47:bash scripts/fundamentals-up.sh
-59:bash scripts/up.sh
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md).*
 
 ```
 $ bash scripts/kind-up.sh
-$ bash scripts/fundamentals-up.sh
+Thanks for using kind! 😊
+$ kubectl get nodes
+NAME                            STATUS   ROLES           AGE   VERSION
+cnpj-intel-5861-control-plane   Ready    control-plane   34m   v1.37.0
+cnpj-intel-5861-worker          Ready    <none>          34m   v1.37.0
 ```
+
+A saída do script é a do `kind create cluster`; a última linha, `Thanks for using kind! 😊`, é a que a tela mostra.
 
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
@@ -73,19 +70,20 @@ CoreDNS is running at https://127.0.0.1:42651/api/v1/namespaces/kube-system/serv
 ```
 $ kubectl get ns
 NAME                 STATUS   AGE
-airflow              Active   6h24m
-argo                 Active   5h1m
-argo-demo            Active   4h56m
-argocd               Active   5h1m
-cnpj-intel           Active   5h58m
-default              Active   6h25m
-keda                 Active   5h58m
-kube-node-lease      Active   6h25m
-kube-public          Active   6h25m
-kube-system          Active   6h25m
-local-path-storage   Active   6h25m
-monitoring           Active   5h55m
+airflow              Active   34m
+argo                 Active   6m47s
+argocd               Active   6m49s
+cnpj-intel           Active   20m
+default              Active   34m
+keda                 Active   17m
+kube-node-lease      Active   34m
+kube-public          Active   34m
+kube-system          Active   34m
+local-path-storage   Active   34m
+monitoring           Active   11m
 ```
+
+**Corte:** esta leitura não é de cluster recém-criado — ela mostra a ordem em que os namespaces nasceram na sessão de 03/12 (airflow, depois cnpj-intel, keda, monitoring, argo/argocd). Em cluster recém-criado a tela mostra só os cinco namespaces do kind; a comparação com a lista acima é o que se explica em vídeo.
 
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
@@ -142,15 +140,19 @@ $ grep -n 'image:' infra/fundamentals/namespace.yaml
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
 ```
-$ kubectl apply -f /tmp/aula23/pod-fundamentals-normal.yaml
+$ bash scripts/fundamentals-up.sh
+namespace/cnpj-intel created
+resourcequota/cnpj-intel-budget created
+limitrange/cnpj-intel-defaults created
+configmap/cnpj-intel-runtime created
 pod/fundamentals-normal created
-$ kubectl apply -f /tmp/aula23/job-fundamentals-job.yaml
+pod/fundamentals-oom created
 job.batch/fundamentals-job created
-$ kubectl apply -f /tmp/aula23/cronjob-fundamentals-cronjob.yaml
 cronjob.batch/fundamentals-cronjob created
+Fundamentals applied to kind-cnpj-intel-5861; generated secret remains local and private.
 ```
 
-Os arquivos em `/tmp/aula23` são cópias dos documentos do repo, mesmo `spec`; na aula vale `kubectl apply -f` com o documento extraído do arquivo.
+O script faz um `kubectl apply` só, com `infra/fundamentals/namespace.yaml` — os quatro objetos moram no mesmo arquivo, e é daí que vêm as linhas `created`. O Secret é gerado localmente e não entra no repo.
 
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
@@ -237,6 +239,8 @@ CronJob/fundamentals-cronjob
 
 O Job avulso tem `ttlSecondsAfterFinished: 300` e some em ~5 min; o Job filho do CronJob só nasce a cada 15 min; o Pod normal não imprime log — o log com conteúdo é o do Job e o do CronJob.
 
+O tempo até o Job filho nascer **NÃO CAPTURADO — corte dito no vídeo**: não foi cronometrado. O registro mostra o filho `fundamentals-cronjob-29938215` com `AGE 30s` enquanto o CronJob marcava `9m43s`, e o schedule é `*/15`.
+
 ```bash
 bash scripts/kind-up.sh
 bash scripts/fundamentals-up.sh
@@ -290,6 +294,34 @@ cnpj-intel-5861	airflow  	8       	2026-12-03 07:03:51.02775005 -0300 -03	deploy
 
 `CHART` é `airflow-1.22.0` e `APP VERSION 3.2.2` é metadado do chart; os pods rodam `apache/airflow:3.4.0` por override no values.
 
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md) e [airflow-3.4.0.md](EVIDENCE/airflow-3.4.0.md).*
+
+```
+$ helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 --namespace "$NS" --kubeconfig "$KCFG" --kube-context "$CTX" --values "$ROOT/infra/airflow/values.yaml" --values "$ROOT/infra/airflow/git-bundle-values.yaml" --hide-notes --wait --wait-for-jobs --timeout 10m
+Release "cnpj-intel-5861" does not exist. Installing it now.
+NAME: cnpj-intel-5861
+LAST DEPLOYED: Wed Dec  2 23:43:51 2026
+NAMESPACE: airflow
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+deployment "cnpj-intel-5861-api-server" successfully rolled out
+Airflow ready: http://127.0.0.1:18080 (NodePort 30080).
+$ kubectl -n airflow get pods
+NAME                                             READY   STATUS      RESTARTS      AGE
+cnpj-intel-5861-api-server-6c6bb6d5c4-49sh2      1/1     Running     0             104s
+cnpj-intel-5861-create-user-lk7cs                0/1     Completed   2 (59s ago)   103s
+cnpj-intel-5861-dag-processor-6f47f8bdbd-jqwhx   2/2     Running     0             104s
+cnpj-intel-5861-postgresql-0                     1/1     Running     0             103s
+cnpj-intel-5861-run-airflow-migrations-b8vcp     0/1     Completed   2 (60s ago)   103s
+cnpj-intel-5861-scheduler-7b8549584b-4mp5q       2/2     Running     0             104s
+cnpj-intel-5861-statsd-6559877895-5r69k          1/1     Running     0             104s
+cnpj-intel-5861-triggerer-0                      2/2     Running     0             103s
+```
+
+O comando acima é a linha do `scripts/airflow-up.sh` (as variáveis `$NS`, `$KCFG`, `$CTX` são do script); a saída é a do cold boot registrado em `airflow-3.4.0.md`.
+
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
 ```
@@ -312,6 +344,27 @@ Image: "cnpj-intel-airflow:3.4.0" with ID "sha256:cf9cdd6452e63b2cfd00dcd3e3f22b
 ```
 
 O `kind load` imprime "not yet present … loading…" mesmo quando a imagem já está no nó.
+
+Quem roda a nossa imagem e com que política — lido dos pods de um run:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literal em [imagens-3.4.0.md](EVIDENCE/imagens-3.4.0.md).*
+
+```
+$ kubectl -n airflow get pods -l run_id=cnpj-git-full-20261203031320 -o custom-columns=TASK:.metadata.labels.task_id,IMAGE:.spec.containers[0].image,POLICY:.spec.containers[0].imagePullPolicy --no-headers | sort -u
+build_gold        cnpj-intel-airflow:3.4.0   Never
+build_mart        cnpj-intel-airflow:3.4.0   Never
+build_silver      cnpj-intel-airflow:3.4.0   Never
+source_archives   cnpj-intel-airflow:3.4.0   Never
+```
+
+Tamanho da imagem construída:
+
+```
+$ docker image inspect cnpj-intel-airflow:3.4.0 --format '{{.Os}}/{{.Architecture}} size={{.Size}}'
+linux/amd64 size=3276792325
+```
+
+O fim do `docker build` **NÃO CAPTURADO — corte dito no vídeo**: a saída do build não foi colada; o tamanho acima é a medição feita depois, no host. A linha `Image:` do `describe` de um pod de task também **NÃO CAPTURADO — corte dito no vídeo** (o registro guarda a coluna `IMAGE`/`POLICY` acima, não o `describe`).
 
 O erro da 3.3, na tela, e como sai:
 
@@ -360,6 +413,28 @@ k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-
 ```
 
 **Na tela:** oito pods (`source_archives`, cinco `build_silver` mapeadas, `build_gold`, `build_mart`) em `Completed`, run `success` em **52 s**; gold `rows=384 unmatched=0 conflicts=0` e mart `rows=310`. **Erro provável:** menos pods que o esperado = `mode=full` sem os 23 arquivos; `max_active_tis_per_dag=1` faz a silver rodar em série, então não espere oito pods simultâneos. Run parado em `queued` = executor sem permissão de criar pods; confira `allowPodLaunching`.
+
+O que sobra depois do run, e o log de uma task com texto do projeto:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md) e [airflow-cnpj.md](EVIDENCE/airflow-cnpj.md).*
+
+```
+$ kubectl -n airflow get pods -l run_id=cnpj-git-demo-20261203025231
+NAME                                   READY   STATUS      RESTARTS   AGE
+cnpj-market-build-gold-3o2hmwj3        0/1     Completed   0          24m
+cnpj-market-build-mart-kwspl67w        0/1     Completed   0          24m
+cnpj-market-build-silver-5v3fj8nj      0/1     Completed   0          25m
+cnpj-market-build-silver-nuff7wxq      0/1     Completed   0          25m
+cnpj-market-build-silver-r1rpsfrr      0/1     Completed   0          24m
+cnpj-market-build-silver-sb04kp0a      0/1     Completed   0          24m
+cnpj-market-build-silver-uwhcxrpd      0/1     Completed   0          25m
+cnpj-market-source-archives-gjlrv2wz   0/1     Completed   0          25m
+
+$ kubectl -n airflow logs cnpj-market-build-gold-<pod> -c base | grep 'Returned value'
+Done. Returned value was: {'file': '/cnpj-data/demo/gold/month=2026-11/establishments.parquet', 'rows': 384, 'unmatched': 0, 'conflicts': 0, 'seconds': 0.032, 'bytes': 21404}
+```
+
+Os oito pods ficam no namespace depois do run (`delete_worker_pods=False`). No modo demo o pico simultâneo é **1 pod** — a silver é serial; no mês completo o pico medido foi 2 ([errata](EVIDENCE/escala-3.4.0-errata.md)).
 
 Onde mora o `src/` quando a task roda:
 
@@ -500,6 +575,25 @@ s0-postgresql target=1 current=2
 KEDA PostgreSQL metric smoke passed: 0 -> 2 -> 0 ready workers.
 exit=0
 ```
+
+O manifesto do alvo, como está no repo (`infra/keda/workloads.yaml`):
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: keda-signal-worker
+  namespace: cnpj-intel
+spec:
+  scaleTargetRef:
+    name: keda-signal-worker
+  pollingInterval: 5
+  cooldownPeriod: 10
+  minReplicaCount: 0
+  maxReplicaCount: 2
+```
+
+`kubectl get scaledobject` e `kubectl get hpa` estão no bloco acima. `kubectl top pods` **NÃO CAPTURADO — corte dito no vídeo**: não há leitura de `top` no registro de EVIDENCE para os workers do KEDA.
 
 **Na tela:** `worker replicas: desired=0 actual=0 ready=0` → `desired=2 actual=2 ready=2` → `0/0` de novo; duas linhas `done` com consumidores diferentes e `KEDA PostgreSQL job smoke passed`. **Erro provável:** um consumidor some antes de gravar `done` = estabilização curta; mantenha `scaleDown.stabilizationWindowSeconds: 60`. Não apague job em execução para forçar a volta a zero.
 
