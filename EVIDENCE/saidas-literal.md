@@ -139,12 +139,12 @@ Python 3.13.18
 ```
 
 ```text
-# Aula 3 (v04)
+# Aula 3 (v04) — saída remedida em 03/12 18:22 UTC, pós-troca para main
 $ head -n 4 infra/airflow/git-bundle-values.yaml
 # Overlay for local GitDagBundle from a committed bare mirror on each kind node.
 config:
   dag_processor:
-    dag_bundle_config_list: '[{"name":"cnpj-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"master","subdir":"dags","repo_url":"file:///opt/course/dag-origin/repo.git"}}]'
+    dag_bundle_config_list: '[{"name":"cnpj-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"main","subdir":"dags","repo_url":"file:///opt/course/dag-origin/repo.git"}}]'
 ```
 
 ```text

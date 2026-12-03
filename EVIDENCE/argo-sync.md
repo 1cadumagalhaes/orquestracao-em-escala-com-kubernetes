@@ -8,6 +8,8 @@ O estado anterior era real e reprodutível: `SYNC Unknown`, com `ComparisonError
 
 ## 1. Estado antes do conserto — VERIFICADO
 
+medido antes da troca para main (03/12) — histórico
+
 ```text
 $ kubectl -n argocd get application argo-demo -o wide
 NAME        SYNC STATUS   HEALTH STATUS   REVISION   PROJECT
@@ -151,6 +153,8 @@ exit=127
 
 O nó do kind não tem `git` no PATH, então a leitura do ref foi pelo `packed-refs` — que é o arquivo que o próprio script valida por `sha256sum` antes de declarar sucesso. Os dois caminhos apontam para `9c07833`.
 
+medido antes da troca para main (03/12) — histórico. A leitura do bare já em `main` está na seção 12.
+
 ```text
 $ kubectl -n argocd rollout restart deploy/argocd-repo-server
 deployment.apps/argocd-repo-server restarted
@@ -241,3 +245,33 @@ cnpj_market | manual__2026-12-03T18:20:19.641015+00:00 | success | 18:20:19 | | 
 O run fez 8 pods, todos `Succeeded` (`source_archives`, cinco `build_silver`, `build_gold`, `build_mart`).
 
 **Nota de execução:** `git --git-dir=.local/dag-origin/repo.git branch -m master main` falhou com `fatal: a branch named 'main' already exists` — o bare já tinha `main`; o `airflow-git-bundle-up.sh` recomputou o bare a partir do `HEAD` e deixou só `main`, apontando para o commit pedido.
+
+## 12. Estado depois da troca — medido em 2026-12-03, 18:22 UTC
+
+`HEAD` do checkout, `refs/heads/main` do bare e `REVISION` da `Application` no mesmo commit; `targetRevision` e `tracking_ref` os dois em `main`. Medido antes do commit que contém esta seção — depois do ciclo, `REVISION` e `bundle_version` acompanham o novo `HEAD` e nenhum literal de SHA é fixado aqui.
+
+```text
+$ git rev-parse --short HEAD
+30f81e0
+
+$ cat .local/dag-origin/repo.git/packed-refs
+# pack-refs with: peeled fully-peeled sorted 
+30f81e08338015155673c65ec3781c60e6584e2d refs/heads/main
+
+$ git ls-remote --exit-code "file://$PWD/.local/dag-origin/repo.git" HEAD refs/heads/main refs/heads/master
+30f81e08338015155673c65ec3781c60e6584e2d	HEAD
+30f81e08338015155673c65ec3781c60e6584e2d	refs/heads/main
+exit=0
+
+$ kubectl -n argocd get application argo-demo -o jsonpath='{.spec.source.targetRevision}{" | "}{.status.sync.status}{" "}{.status.health.status}{" REVISION="}{.status.sync.revision}{" "}{.status.operationState.phase}{"\n"}'
+main | Synced Healthy REVISION=30f81e08338015155673c65ec3781c60e6584e2d Succeeded
+
+$ kubectl -n argocd get applications
+NAME        SYNC STATUS   HEALTH STATUS
+argo-demo   Synced        Healthy
+
+$ helm -n airflow get values cnpj-intel-5861 | grep -o 'tracking_ref[^,]*'
+tracking_ref":"main"
+```
+
+`refs/heads/master` não existe mais no bare: o `ls-remote` não devolve linha para ela e o comando sai `0` porque `HEAD` e `refs/heads/main` casaram.

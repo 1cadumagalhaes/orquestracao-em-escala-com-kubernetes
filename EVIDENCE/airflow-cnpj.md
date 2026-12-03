@@ -149,9 +149,11 @@ A decisão mais recente substitui o bundle local com arquivos soltos. O smoke hi
 $ git rev-parse --verify HEAD
 fatal: Needed a single revision
 exit=128
-$ git ls-remote --exit-code file://<repo-antigo>/.git HEAD refs/heads/master refs/heads/main
+$ git ls-remote --exit-code file://<repo-antigo>/.git HEAD refs/heads/main
 exit=2
 ```
+
+medido antes da troca para main (03/12) — histórico. O comando medido listava `refs/heads/master refs/heads/main`; o bare do curso hoje só tem `main`, então a ref usada é `refs/heads/main`.
 
 No Airflow 3.1.8 instalado no dag-processor, importação e `inspect.signature(GitDagBundle)` retornaram:
 
@@ -170,8 +172,9 @@ O novo alvo está descrito em [decisoes.md](decisoes.md); o [cold boot](airflow-
 ```text
 $ airflow dags list -o json (git_bundle_smoke only)
 {"dag_id":"git_bundle_smoke","fileloc":"/tmp/airflow/dag_bundles/cnpj-git/tracking_repo/dags/git_bundle_smoke.py","owners":["airflow"],"is_paused":"True","bundle_name":"cnpj-git","bundle_version":"bd0657b7e7d00344eadced8ba2c9329ec2417480"}
+# medido em 03/12 18:22 UTC (config vigente, pós-troca para main)
 $ airflow config get-value dag_processor dag_bundle_config_list
-[{"name":"cnpj-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"master","subdir":"dags","repo_url":"file:///opt/course/dag-origin/repo.git"}}]
+[{"name":"cnpj-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"main","subdir":"dags","repo_url":"file:///opt/course/dag-origin/repo.git"}}]
 $ airflow config get-value core executor
 KubernetesExecutor
 $ airflow dags unpause git_bundle_smoke
