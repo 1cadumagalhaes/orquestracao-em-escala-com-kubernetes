@@ -53,12 +53,5 @@ for node in "$CLUSTER-control-plane" "$CLUSTER-worker"; do
   [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/HEAD | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/HEAD" | cut -d' ' -f1)" ]] || { echo "$node HEAD bytes differ" >&2; exit 2; }
   [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/packed-refs | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/packed-refs" | cut -d' ' -f1)" ]] || { echo "$node packed-refs bytes differ" >&2; exit 2; }
 done
-export HELM_CONFIG_HOME="$ROOT/.local/airflow/helm-config"
-export HELM_CACHE_HOME="$ROOT/.local/airflow/helm-cache"
-export HELM_DATA_HOME="$ROOT/.local/airflow/helm-data"
-helm repo add apache-airflow https://airflow.apache.org --force-update >/dev/null
-helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.20.0 \
-  --namespace airflow --kubeconfig "$KCFG" --kube-context "$CTX" \
-  --values "$ROOT/infra/airflow/values.yaml" \
-  --values "$ROOT/infra/airflow/git-bundle-values.yaml" --hide-notes --wait --wait-for-jobs --timeout 10m
-printf 'Seeded committed GitDagBundle origin %s on both kind nodes and applied overlay.\n' "$SHA"
+printf 'Seeded committed GitDagBundle origin %s on both kind nodes.\n' "$SHA"
+bash "$ROOT/scripts/airflow-up.sh"

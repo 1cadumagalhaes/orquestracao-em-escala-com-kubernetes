@@ -1,5 +1,70 @@
 # Decisões do laboratório (Alura 5861)
 
+## 03/12/2026, 02:34 — Airflow 3.4.0, por decisão de Cadu
+
+Alvo único `linux/amd64`. O chart oficial `apache-airflow/airflow` **1.22.0** declara `appVersion: 3.2.2` e não embarca 3.4.0. A combinação **não tem suporte de upstream demonstrado**: foi renderizada/lintada por nós; validação de lançamento e execução permanece pendente. Fixar `airflowVersion: "3.4.0"` para as ramificações do chart, `defaultAirflowRepository: apache/airflow`, `defaultAirflowTag: "3.4.0"`; limpar `defaultAirflowDigest` e `images.airflow.digest` para não herdar o digest 3.1.8. Pin do Dockerfile de dependências: digest oficial amd64 `sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4`. Imagem própria por `kind load docker-image`, sem registry, com `Never`.
+
+### Pré-flight — VERIFICADO
+
+```text
+$ helm version
+version.BuildInfo{Version:"v4.3.0", GitCommit:"bec5b06ed841fe5269972d864d5177944fd5970f", GitTreeState:"", GoVersion:"go1.27.1-X:nodwarf5", KubeClientVersion:"v1.37"}
+
+$ helm show chart apache-airflow/airflow --version 1.22.0 (official host)
+apiVersion: v2
+appVersion: 3.2.2
+name: airflow
+version: 1.22.0
+{"digest":"sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4","platform":{"architecture":"amd64","os":"linux"}}
+```
+
+```text
+$ docker run --rm --platform linux/amd64 --network none --entrypoint /bin/bash apache/airflow:3.4.0@sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4 -ec 'python -V; PYTHONWARNINGS=ignore AIRFLOW__LOGGING__LOGGING_LEVEL=ERROR airflow version'
+Digest: sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4
+Python 3.13.18
+3.4.0
+exit=0
+```
+
+```text
+$ curl -fsS (Airflow 3.4.0 constraints-3.13) | grep selected dependencies
+GitPython==3.2.1
+apache-airflow-providers-cncf-kubernetes==10.25.0
+apache-airflow-providers-git==1.0.1
+duckdb==2.0.0
+httpx==0.28.1
+exit=0
+
+$ helm lint .local/airflow/chart-1.22/airflow-1.22.0.tgz (override 3.4.0)
+==> Linting .local/airflow/chart-1.22/airflow-1.22.0.tgz
+
+1 chart(s) linted, 0 chart(s) failed
+$ helm template ... | grep -n image: | head -12
+268:          image: apache/airflow:3.4.0
+850:          image: apache/airflow:3.4.0
+905:          image: apache/airflow:3.4.0
+1080:          image: apache/airflow:3.4.0
+1135:          image: apache/airflow:3.4.0
+1210:          image: apache/airflow:3.4.0
+1321:          image: apache/airflow:3.4.0
+1378:          image: apache/airflow:3.4.0
+1475:          image: apache/airflow:3.4.0
+1560:          image: quay.io/prometheus/statsd-exporter:v0.30.0
+1661:          image: docker.io/bitnamilegacy/postgresql@sha256:8a7826fa70627ffd2d90d60356be4e8978b051934aaf3e685bf363d550cec487
+1846:          image: apache/airflow:3.4.0
+exit=0
+```
+
+A imagem oficial usa Python **3.13.18**. O alvo do projeto passa a Python 3.13; o lock e o build precisam respeitar as constraints 3.4.0/3.13 (DuckDB **2.0.0**). Os tempos/contagens já medidos com DuckDB 1.4.4 continuam prova histórica do desktop, não medição de 2.0.0.
+
+### KEDA (aula 4.2)
+
+KubernetesExecutor cria pods de task e não oferece um Deployment de workers Airflow para o KEDA. A demonstração anterior escalou **o Deployment do laboratório `keda-signal-worker`**, acionado por pendências simuladas na tabela PostgreSQL, não workers do Airflow. Prova histórica e comandos em [keda.md](keda.md); a repetição pós-troca e o consumo de fila real ainda **não verificados**. Não ativar `workers.celery.keda` em KubernetesExecutor.
+
+### Pendências
+
+Runtime em kind zerado, log da migração, task pod 3.4.0, GitDagBundle com import do `src/`, reexecução do KEDA e a métrica/painel CNPJ permanecem **NÃO VERIFICADOS** para o novo alvo. O primeiro commit local `db64aff` foi produzido antes da troca e fixa 3.1.8 na fonte da DAG; a origem Git precisa refletir a revisão de 3.4.0 antes de rodar.
+
 ## Referência de engenharia — VERIFICADO (somente leitura)
 
 `$ /usr/bin/ls -la /home/cadu/Work/retize/retize-dags | grep -E ' (Dockerfile|Makefile|airflow|dag_definitions|dags|deploy|pyproject\.toml|tests|uv\.lock|\.github|\.python-version)$'` (apenas as entradas consultadas, sem arquivos locais privados):

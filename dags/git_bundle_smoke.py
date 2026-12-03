@@ -27,7 +27,11 @@ with DAG(
         expected = source / "cnpj_intel" / "__init__.py"
         if Path(module.__file__).resolve() != expected:
             raise RuntimeError(f"Expected {expected}, imported {module.__file__}")
-        result = {"dag_file": str(dag_file), "module_file": str(module.__file__)}
+        result = {
+            "dag_file": str(dag_file),
+            "module_file": str(module.__file__),
+            "python_version": sys.version,
+        }
         print(result)
         return result
 

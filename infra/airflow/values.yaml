@@ -1,6 +1,8 @@
-# Values for apache-airflow/airflow 1.20.0 (Airflow 3.1.8).
+# Values for apache-airflow/airflow 1.22.0 (Airflow 3.4.0).
+airflowVersion: "3.4.0"
+defaultAirflowRepository: apache/airflow
+defaultAirflowTag: "3.4.0"
 executor: KubernetesExecutor
-defaultAirflowDigest: sha256:740da888bf8367e75e6db8c8cd62c4d7b4e6744cdf0e9b53bf4467458f8dadab
 allowPodLaunching: true
 allowJobLaunching: false
 
@@ -32,6 +34,10 @@ postgresql:
     existingSecret: airflow-postgresql-auth
 redis:
   enabled: false
+
+images:
+  airflow:
+    digest: null
 
 config:
   core:

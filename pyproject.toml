@@ -2,9 +2,9 @@
 name = "cnpj-intel"
 version = "0.1.0"
 description = "Pipeline local da Receita Federal para CNPJ"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.13,<3.14"
 dependencies = [
-    "duckdb==1.4.4",
+    "duckdb==2.0.0",
 ]
 
 [project.scripts]

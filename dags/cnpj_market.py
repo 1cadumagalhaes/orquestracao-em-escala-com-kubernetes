@@ -9,7 +9,7 @@ from airflow.sdk import DAG, Param, get_current_context, task
 from kubernetes.client import models as k8s
 
 ROOT = Path("/cnpj-data")
-IMAGE = "cnpj-intel-airflow:3.1.8"
+IMAGE = "cnpj-intel-airflow:3.4.0"
 WORKER = "cnpj-intel-5861-worker"
 REFS = {"Cnaes.zip", "Municipios.zip", "Naturezas.zip"}
 

@@ -41,6 +41,6 @@ for pair in 'airflow-fernet:fernet-key' 'airflow-api-secret:api-secret-key' 'air
   kubectl --context "$CTX" -n "$NS" create secret generic "$name" --from-file="$key=$SECRETS/$file" --dry-run=client -o yaml | kubectl --context "$CTX" apply -f - >/dev/null
 done
 helm repo add apache-airflow https://airflow.apache.org --force-update >/dev/null
-helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.20.0 --namespace "$NS" --kubeconfig "$KCFG" --kube-context "$CTX" --values "$ROOT/infra/airflow/values.yaml" --hide-notes --wait --wait-for-jobs --timeout 10m
+helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 --namespace "$NS" --kubeconfig "$KCFG" --kube-context "$CTX" --values "$ROOT/infra/airflow/values.yaml" --values "$ROOT/infra/airflow/git-bundle-values.yaml" --hide-notes --wait --wait-for-jobs --timeout 10m
 kubectl --context "$CTX" -n "$NS" rollout status deployment/cnpj-intel-5861-api-server --timeout=5m
 printf 'Airflow ready: http://127.0.0.1:18080 (NodePort 30080).\n'
