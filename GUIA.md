@@ -1,6 +1,6 @@
-# Guia de gravação — Alura 5861 (rascunho técnico)
+# Guia de gravação — CNPJ Intel (rascunho técnico)
 
-Rode do diretório `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`. Alvo: **linux/amd64**. No Apple Silicon, rode o kind via emulação ou numa máquina amd64; emulação não faz parte da prova. Nenhum passo abaixo usa o kubeconfig global. Versões: kind `0.33.0` (Kubernetes `1.37.0`), Helm `>=3.19.0` (desktop `4.3.0`), chart oficial `1.22.0` com override Airflow `3.4.0`, KEDA `2.17.2`, `uv 0.13.7`, Python `3.13` (`3.13.18` na imagem oficial) e DuckDB `2.0.0`.
+Rode da raiz do repositório. Alvo: **linux/amd64**. No Apple Silicon, rode o kind via emulação ou numa máquina amd64; emulação não faz parte da prova. Nenhum passo abaixo usa o kubeconfig global. Versões: kind `0.33.0` (Kubernetes `1.37.0`), Helm `>=3.19.0` (desktop `4.3.0`), chart oficial `1.22.0` com override Airflow `3.4.0`, KEDA `2.17.2`, `uv 0.13.7`, Python `3.13` (`3.13.18` na imagem oficial) e DuckDB `2.0.0`.
 
 **A divisão por aula abaixo é uma proposta de gravação, não o roteiro oficial.** O repositório não numera os vídeos; confirme os rótulos (`1.1`, `3.4`…) com o roteiro da Clara antes de gravar. O que importa aqui é o par comando → tela.
 
