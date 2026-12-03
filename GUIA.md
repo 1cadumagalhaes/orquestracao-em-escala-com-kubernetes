@@ -216,17 +216,23 @@ YAML
 "${k[@]}" -n argocd get application argo-demo -o custom-columns=NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status,REVISION:.status.sync.revision,PHASE:.status.operationState.phase
 ```
 
+Se você acabou de rodar `scripts/airflow-git-bundle-up.sh`, reinicie o repo-server **antes** do sync: o bare é recriado com outro inode e o hostPath do pod continua preso ao diretório antigo.
+
+```bash
+"${k[@]}" -n argocd rollout restart deploy/argocd-repo-server
+```
+
 **Na tela:**
 
 ```text
 NAME        SYNC     HEALTH    REVISION                                   PHASE
-argo-demo   Synced   Healthy   3551f8eee8954a11bac4e2fecd13311ff53d1609   Succeeded
+argo-demo   Synced   Healthy   51fa46f5aaa98215bb594bb7da57e9b3a1a95d30   Succeeded
 $ kubectl -n argo-demo get configmap argo-demo-proof -o jsonpath='{.metadata.namespace}/{.data.created-by}'
 argo-demo/argocd-application
 ```
 
-`infra/argo/demo/namespace.yaml` é um Namespace e um ConfigMap de exemplo; o sync criou os dois. O `revision` é o commit do bare local, então ele **acompanha o `HEAD`** depois do refresh do bundle.
+O `REVISION` é o commit do bare local: muda a cada commit, e o que importa na tela é `SYNC=Synced`, `HEALTH=Healthy` e `REVISION` igual ao `git rev-parse HEAD`.
 
-**Erro provável:** `ComparisonError … app path does not exist` = o arquivo do caminho ainda não está commitado no bare (Argo lê Git, não o diretório de trabalho); commite, rode `scripts/airflow-git-bundle-up.sh` e anote `argocd.argoproj.io/refresh=normal`. `repository not found` ou `file://` recusado = o hostPath do bare não está montado no repo-server; refaça o patch e espere o rollout. Workflow falhando com `workflowtaskresults … forbidden` = RBAC namespaced de `infra/argo/executor-rbac.yaml` e a ServiceAccount `course-workflow-executor`. `kubeconform` ausente = inclua `$HOME/.local/bin` no `PATH`.
+**Erro provável:** `ComparisonError … app path does not exist` = o arquivo do caminho ainda não está commitado no bare (Argo lê Git, não o diretório de trabalho); commite, rode `scripts/airflow-git-bundle-up.sh` e anote `argocd.argoproj.io/refresh=normal`. `repository not found` = o bare foi recriado por um refresh e o hostPath do repo-server ficou no diretório antigo; reinicie o repo-server (comando acima). `file://` recusado = o hostPath do bare não está montado no repo-server; refaça o patch e espere o rollout. Workflow falhando com `workflowtaskresults … forbidden` = RBAC namespaced de `infra/argo/executor-rbac.yaml` e a ServiceAccount `course-workflow-executor`. `kubeconform` ausente = inclua `$HOME/.local/bin` no `PATH`.
 
 Sem instalação de produção nem deploy externo: o Argo fica como manifesto aplicado e prova curta, não workload ocioso. Depois de gravar, `kubectl -n argocd delete application argo-demo` e `kubectl delete ns argo-demo` removem só a demo.
