@@ -1,76 +1,55 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-KUBECONFIG_FILE="$ROOT/.local/kind/kubeconfig"
-STATE_DIR="$ROOT/.local/observability"
-EXPECTED_CONTEXT=kind-cnpj-intel-5861
-PASSWORD_FILE="$STATE_DIR/grafana-admin-password"
-PROM_URL=http://127.0.0.1:19090
-GRAFANA_URL=http://127.0.0.1:13000
-
-fail() { printf 'observability-smoke: %s\n' "$*" >&2; exit 1; }
-for command in kubectl curl python3; do command -v "$command" >/dev/null || fail "$command is required"; done
-[[ -f "$KUBECONFIG_FILE" && ! -L "$KUBECONFIG_FILE" && ! -L "$ROOT/.local" && ! -L "$ROOT/.local/kind" && ! -L "$STATE_DIR" ]] || fail "missing or unsafe repo-local kubeconfig: $KUBECONFIG_FILE"
-[[ -f "$PASSWORD_FILE" && ! -L "$PASSWORD_FILE" && -s "$PASSWORD_FILE" ]] || fail 'missing local Grafana password; run scripts/observability-up.sh first'
-context=$(kubectl --kubeconfig "$KUBECONFIG_FILE" config current-context) || fail 'cannot read repo-local kubeconfig context'
-[[ "$context" == "$EXPECTED_CONTEXT" ]] || fail "refusing context '$context'; expected '$EXPECTED_CONTEXT'"
-server=$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$EXPECTED_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-[[ "$server" == https://127.0.0.1:* ]] || fail 'refusing non-local API endpoint'
-
-prom_log="$STATE_DIR/prometheus-port-forward.log"
-grafana_log="$STATE_DIR/grafana-port-forward.log"
-auth_config=$(mktemp "$STATE_DIR/.curl-auth.XXXXXX") || fail 'cannot create protected curl auth config'
-chmod 600 "$auth_config"
-cleanup() {
-  [[ -z "${prom_pid:-}" ]] || kill "$prom_pid" 2>/dev/null || true
-  [[ -z "${grafana_pid:-}" ]] || kill "$grafana_pid" 2>/dev/null || true
-  [[ -z "${prom_pid:-}" ]] || wait "$prom_pid" 2>/dev/null || true
-  [[ -z "${grafana_pid:-}" ]] || wait "$grafana_pid" 2>/dev/null || true
-  rm -f -- "$auth_config"
-}
-trap cleanup EXIT INT TERM
-python3 - "$PASSWORD_FILE" "$auth_config" <<'PY'
-import pathlib, sys
-password = pathlib.Path(sys.argv[1]).read_text().strip()
-if not password or any(c not in "0123456789abcdef" for c in password):
-    raise SystemExit("invalid local Grafana password file")
-pathlib.Path(sys.argv[2]).write_text(f'user = "admin:{password}"\n')
+KCFG="$ROOT/.local/kind/kubeconfig"; STATE="$ROOT/.local/observability"; CONTEXT=kind-cnpj-intel-5861
+PROM=http://127.0.0.1:19090; GRAF=http://127.0.0.1:13000; EXPECTED=${1:-384}
+fail(){ printf 'observability-smoke: %s\n' "$*" >&2; exit 1; }
+for c in kubectl curl python3; do command -v "$c" >/dev/null || fail "$c required"; done
+[[ -f "$KCFG" && ! -L "$KCFG" && ! -L "$ROOT/.local" && ! -L "$ROOT/.local/kind" && ! -L "$STATE" ]] || fail 'missing/unsafe repo kubeconfig or state path'
+PW="$STATE/grafana-admin-password"; [[ -f "$PW" && ! -L "$PW" && -s "$PW" ]] || fail 'run observability-up first'
+[[ "$(kubectl --kubeconfig "$KCFG" config current-context)" == "$CONTEXT" ]] || fail 'unexpected context'
+server=$(kubectl --kubeconfig "$KCFG" --context "$CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}'); [[ "$server" == https://127.0.0.1:* ]] || fail 'non-local API endpoint'
+K=(kubectl --kubeconfig "$KCFG" --context "$CONTEXT" -n monitoring)
+job="cnpj-mart-smoke-$(date +%s)"
+"${K[@]}" create job "$job" --from=cronjob/cnpj-mart-statsd >/dev/null
+"${K[@]}" wait --for=condition=complete "job/$job" --timeout=150s
+"${K[@]}" logs "job/$job"
+auth=$(mktemp "$STATE/.auth.XXXXXX"); chmod 600 "$auth"
+trap 'rm -f -- "$auth"' EXIT
+python3 - "$PW" "$auth" <<'PY'
+import pathlib,sys
+p=pathlib.Path(sys.argv[1]).read_text().strip()
+if not p or any(c not in '0123456789abcdef' for c in p): raise SystemExit('invalid password file')
+pathlib.Path(sys.argv[2]).write_text(f'user = "admin:{p}"\n')
 PY
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$EXPECTED_CONTEXT" -n observability \
-  port-forward --address 127.0.0.1 svc/prometheus 19090:9090 >"$prom_log" 2>&1 &
-prom_pid=$!
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$EXPECTED_CONTEXT" -n observability \
-  port-forward --address 127.0.0.1 svc/grafana 13000:3000 >"$grafana_log" 2>&1 &
-grafana_pid=$!
-
+plog="$STATE/prometheus-port-forward.log"; glog="$STATE/grafana-port-forward.log"
+kubectl --kubeconfig "$KCFG" --context "$CONTEXT" -n monitoring port-forward --address 127.0.0.1 svc/prometheus 19090:9090 >"$plog" 2>&1 & pp=$!
+kubectl --kubeconfig "$KCFG" --context "$CONTEXT" -n monitoring port-forward --address 127.0.0.1 svc/grafana 13000:80 >"$glog" 2>&1 & gp=$!
+cleanup(){ kill "$pp" "$gp" 2>/dev/null || true; wait "$pp" "$gp" 2>/dev/null || true; rm -f "$auth"; }; trap cleanup EXIT INT TERM
 ready=0
 for _ in {1..60}; do
-  if curl -fsS "$PROM_URL/-/ready" >/dev/null 2>&1 && curl -fsS "$GRAFANA_URL/api/health" >/dev/null 2>&1; then ready=1; break; fi
-  kill -0 "$prom_pid" 2>/dev/null || fail "Prometheus port-forward exited; inspect $prom_log"
-  kill -0 "$grafana_pid" 2>/dev/null || fail "Grafana port-forward exited; inspect $grafana_log"
+  kill -0 "$pp" "$gp" 2>/dev/null || fail 'port-forward stopped; inspect port-forward logs'
+  curl -fsS "$PROM/-/ready" >/dev/null 2>&1 && curl -fsS "$GRAF/api/health" >/dev/null 2>&1 && { ready=1; break; }
   sleep 2
 done
-[[ "$ready" == 1 ]] || fail 'Prometheus and Grafana did not become reachable on loopback within 120s'
-
-curl -fsS "$PROM_URL/api/v1/query?query=up" | python3 -c 'import json,sys
-r=json.load(sys.stdin)
-if r.get("status") != "success": raise SystemExit("Prometheus up query failed")
-items=r.get("data",{}).get("result",[])
-found=[x for x in items if x.get("metric",{}).get("job")=="prometheus" and x.get("value",[None,None])[1]=="1"]
-if not found: raise SystemExit("Prometheus self-scrape is not up")
-print("Prometheus API query up: job=prometheus value=1")'
-
-curl -fsS --config "$auth_config" "$GRAFANA_URL/api/datasources/uid/prometheus" |
-  python3 -c 'import json,sys
-d=json.load(sys.stdin)
-assert d.get("type")=="prometheus" and d.get("url")=="http://prometheus.observability.svc:9090" and d.get("access")=="proxy", "unexpected provisioned datasource"
-print("Grafana datasource API: uid=prometheus type=prometheus access=proxy")'
-curl -fsS --config "$auth_config" \
-  "$GRAFANA_URL/api/datasources/proxy/uid/prometheus/api/v1/query?query=up" |
-  python3 -c 'import json,sys
-r=json.load(sys.stdin)
-if r.get("status")!="success": raise SystemExit("Grafana Prometheus datasource proxy query failed")
-items=r.get("data",{}).get("result",[])
-if not any(x.get("metric",{}).get("job")=="prometheus" and x.get("value",[None,None])[1]=="1" for x in items): raise SystemExit("Grafana datasource proxy did not return live Prometheus self-scrape")
-print("Grafana datasource proxy query up: job=prometheus value=1 (live Prometheus response)")'
+[[ $ready == 1 ]] || fail 'services unavailable; inspect port-forward logs'
+query='cnpj_pipeline_mart_estabelecimentos'; encoded=$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$query")
+for _ in {1..12}; do result=$(curl -fsS "$PROM/api/v1/query?query=$encoded") && value=$(python3 -c 'import json,sys; r=json.load(sys.stdin); a=r.get("data",{}).get("result",[]); print(a[0]["value"][1] if a else "")' <<<"$result") && [[ "$value" == "$EXPECTED" ]] && break; sleep 5; done
+[[ "${value:-}" == "$EXPECTED" ]] || fail "expected real mart metric $EXPECTED, got ${value:-absent}"
+printf '$ GET /api/v1/query?query=%s\n%s\n' "$encoded" "$result"
+curl -fsS --config "$auth" "$GRAF/api/datasources/uid/prometheus" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["type"]=="prometheus" and d["access"]=="proxy"; print("Grafana datasource authenticated: Prometheus")'
+curl -fsS --config "$auth" "$GRAF/api/search?query=CNPJ%20demo" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert any(x.get("uid")=="cnpj-demo" for x in a),"dashboard missing"; print("Grafana dashboard API: cnpj-demo")'
+curl -fsS --config "$auth" "$GRAF/api/datasources/proxy/uid/prometheus/api/v1/query?query=$encoded" | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; assert r and r[0]["value"][1]==sys.argv[1]; print("Grafana datasource proxy: " + r[0]["value"][1])' "$value"
+alert=''
+for _ in {1..8}; do
+  alert=$(curl -fsS "$PROM/api/v1/alerts" | python3 -c 'import json,sys; a=json.load(sys.stdin)["data"]["alerts"]; print(next((json.dumps(z) for z in a if z["labels"].get("alertname")=="CnpjDemoVolumeAcimaDoLimiar" and z["state"]=="firing"),""))')
+  [[ -n "$alert" ]] && break
+  sleep 5
+done
+[[ -n "$alert" ]] || fail 'demo rule not firing'
+printf '$ GET /api/v1/alerts (firing rule)\n%s\n' "$alert"
+[[ ! -L "$ROOT/.local/alerts" && ! -L "$ROOT/.local/alerts/alertas.log" ]] || fail 'unsafe alert log path'
+mkdir -p "$ROOT/.local/alerts"; chmod 700 "$ROOT/.local/alerts"
+printf '%s %s %s\n' "$(date -Is)" 'CnpjDemoVolumeAcimaDoLimiar firing' "value=$value threshold=300 (exercise threshold, not production)" >> "$ROOT/.local/alerts/alertas.log"
+printf '$ tail -1 .local/alerts/alertas.log\n'
+tail -1 "$ROOT/.local/alerts/alertas.log"

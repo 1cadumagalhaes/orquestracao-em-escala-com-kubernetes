@@ -1,4 +1,4 @@
-.PHONY: setup lint fmt typecheck test check
+.PHONY: setup lint fmt typecheck test lock check
 setup:
 	uv sync
 lint:
@@ -6,7 +6,9 @@ lint:
 fmt:
 	uv run ruff format . && uv run ruff check --fix .
 typecheck:
-	uv run ty check
+	uv run --locked ty check src tests
 test:
 	uv run pytest -q
-check: lint typecheck test
+lock:
+	uv lock --check
+check: lint typecheck test lock

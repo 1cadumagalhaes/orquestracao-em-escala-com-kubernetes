@@ -1,6 +1,6 @@
 # Blocos 5–6 — Prometheus e Grafana
 
-## Escopo atual (decisão de Cadu) — NÃO VERIFICADO
+## Escopo acordado (decisão de Cadu)
 
 A entrega usa o namespace `monitoring` no kind local. O smoke antigo abaixo prova apenas acesso aos serviços: `up=1` não comprova a instrumentação do pipeline. Argo CD e Argo Workflows continuam com manifesto e prova curta, em [`argo.md`](argo.md).
 
@@ -12,7 +12,7 @@ A entrega usa o namespace `monitoring` no kind local. O smoke antigo abaixo prov
 
 Com os números de referência de Airflow (2,5 vCPU, 5–6 GiB) e KEDA (~0,1 vCPU, ~0,2 GiB), o total planejado é **~2,85 vCPU / ~5,8–6,8 GiB de requests**. Isso não mede uso real nem capacidade livre. Não instalar `node-exporter` nem `kube-state-metrics` se o exporter do Airflow bastar; se houver corte de custo, remover `node-exporter` antes de reduzir a retenção.
 
-**Métrica planejada: `cnpj_pipeline_mart_estabelecimentos`.** Gauge da soma de `estabelecimentos` do mart concluído **pelo DAG**, não da contagem de grupos. Exibir a competência e o último resultado, sem etiquetas de CNPJ, pod ou run ID. Preferir reaproveitar o StatsD Exporter existente no Airflow para evitar um deployment extra. Ainda faltam a emissão pela task final, o mapeamento/scrape e a captura do painel.
+**Métrica: `cnpj_pipeline_mart_estabelecimentos`.** Gauge da soma de `estabelecimentos` do mart concluído **pelo DAG**, não da contagem de grupos. Exibe a competência e o último resultado, sem etiquetas de CNPJ, pod ou run ID. O CronJob de leitura reaproveita o StatsD Exporter do Airflow, sem Deployment extra.
 
 Preflight somente leitura no contexto local (não prova emissão nem scrape):
 
@@ -56,3 +56,75 @@ NAME                             READY   STATUS    RESTARTS   AGE
 pod/grafana-859bf4c546-d96zq     1/1     Running   0          28s
 pod/prometheus-56c5955fc-skfr7   1/1     Running   0          28s
 ```
+
+## Run real no Airflow 3.4.0 — VERIFICADO
+
+O resultado do DAG `cnpj-git-demo-20261203025231` é o único insumo do número abaixo. O CronJob `cnpj-mart-statsd` lê o **Parquet real do mart** em hostPath read-only, calcula `SUM(estabelecimentos)` com DuckDB e publica um gauge no StatsD Exporter `v0.30.0` do chart. Não é um `up`, não é um literal 384 no exporter, e o DAG não foi alterado para emitir diretamente. Não foram instalados exporters de nó/estado, Alertmanager, Thanos ou remote write. O chart Grafana é 8.11.3 / imagem 11.6.0; arquivo local de senha criado em modo 0600, Secret existente, sem valor colado.
+
+```text
+$ bash scripts/observability-up.sh
+deployment "prometheus" successfully rolled out
+Monitoring ready in namespace monitoring; Grafana chart 8.11.3.
+$ kubectl -n monitoring get pods
+NAME                               READY   STATUS      RESTARTS   AGE
+cnpj-mart-smoke-1796267313-tjf9c   0/1     Completed   0          37s
+grafana-79fb444555-6bj27           1/1     Running     0          2m30s
+prometheus-779cfd888d-wc8mw        1/1     Running     0          2m31s
+$ monitoring deployments — requests and limits
+{"name":"prometheus","replicas":1,"containers":[{"name":"prometheus","image":"prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3","resources":{"limits":{"cpu":"500m","memory":"1Gi"},"requests":{"cpu":"200m","memory":"512Mi"}},"args":["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.path=/prometheus","--storage.tsdb.retention.time=6h","--web.listen-address=0.0.0.0:9090"],"secretKeyRefs":[]}]}
+{"name":"grafana","replicas":1,"containers":[{"name":"grafana","image":"docker.io/grafana/grafana:11.6.0","resources":{"limits":{"cpu":"250m","memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}},"args":null,"secretKeyRefs":[{"key":"admin-user","name":"grafana-admin-auth"},{"key":"admin-password","name":"grafana-admin-auth"}]}]}
+$ stat Grafana secret file (mode only)
+600 .local/observability/grafana-admin-password
+```
+
+Na primeira tentativa, encaminhar `13000:3000` no **Service** Grafana falhou (`error: Service grafana does not have a service port 3000`). A correção é `13000:80` (targetPort 3000 no pod). A primeira execução já aberta não conta; o script corrigido foi disparado em outro processo e terminou com status 0.
+
+```text
+$ bash scripts/observability-smoke.sh 384
+job.batch/cnpj-mart-smoke-1796267313 condition met
+emitted calculated mart establishments=384 file_mtime=1796266411.5783343
+$ GET /api/v1/query?query=cnpj_pipeline_mart_estabelecimentos
+{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"cnpj_pipeline_mart_estabelecimentos","instance":"cnpj-intel-5861-statsd.airflow.svc:9102","job":"airflow-statsd"},"value":[1796267319.183,"384"]}]}}
+Grafana datasource authenticated: Prometheus
+Grafana dashboard API: cnpj-demo
+Grafana datasource proxy: 384
+$ GET /api/v1/alerts (firing rule)
+{"labels": {"alertname": "CnpjDemoVolumeAcimaDoLimiar", "instance": "cnpj-intel-5861-statsd.airflow.svc:9102", "job": "airflow-statsd", "severity": "warning"}, "annotations": {"description": "Exercise threshold (300), not a production threshold.", "summary": "CNPJ demo volume above exercise threshold"}, "state": "firing", "activeAt": "2026-12-03T03:07:23.507323907Z", "value": "3.84e+02"}
+$ tail -1 .local/alerts/alertas.log
+2026-12-03T00:08:39-03:00 CnpjDemoVolumeAcimaDoLimiar firing value=384 threshold=300 (exercise threshold, not production)
+$ systemctl --user show alura-5861-monitor-smoke34 -p Result -p ExecMainStatus
+Result=success
+ExecMainStatus=0
+```
+
+## Aula 5.2 — VERIFICADO: alerta de exercício e destino em arquivo
+
+O alerta Prometheus `CnpjDemoVolumeAcimaDoLimiar` usa `cnpj_pipeline_mart_estabelecimentos > 300`, com `for: 0m` e rótulo `severity=warning`. O smoke consultou `/api/v1/alerts` e só anexou a linha em `.local/alerts/alertas.log` depois de observar `firing`. O limiar serve para demonstrar o mecanismo, não para avaliar a qualidade dos dados em produção. Sem Slack ou e-mail.
+
+## Frame real no navegador — VERIFICADO
+
+```text
+$ kubectl -n monitoring port-forward svc/grafana 13001:80
+Forwarding from 127.0.0.1:13001 -> 3000
+Forwarding from 127.0.0.1:13001 -> 3000
+✓ Grafana
+  http://127.0.0.1:13001/login
+✓ Done
+200
+✓ Grafana
+  http://127.0.0.1:13001/d/cnpj-demo/cnpj-demo?orgId=1&from=now-15m&to=now&kiosk
+Estabelecimentos no mart
+384
+{
+  "panel": [
+    "Estabelecimentos no mart (2026-11)",
+    "384"
+  ],
+  "title": "CNPJ demo - Dashboards - Grafana"
+}
+✓ Screenshot saved to /home/cadu/work/alura/5861-cnpj-intel/EVIDENCE/grafana-cnpj-384.png
+EVIDENCE/grafana-cnpj-384.png: PNG image data, 1280 x 800, 8-bit/color RGB, non-interlaced
+
+```
+
+![Grafana: 384 estabelecimentos no mart de 2026-11](grafana-cnpj-384.png)

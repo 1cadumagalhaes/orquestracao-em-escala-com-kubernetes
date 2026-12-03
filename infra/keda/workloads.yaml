@@ -5,12 +5,17 @@ metadata:
   namespace: cnpj-intel
 data:
   001-init.sql: |
-    CREATE TABLE IF NOT EXISTS scaler_signal (
-      id integer PRIMARY KEY,
-      active boolean NOT NULL DEFAULT false
+    CREATE TABLE IF NOT EXISTS validation_jobs (
+      id bigserial PRIMARY KEY,
+      archive_name text NOT NULL,
+      payload_bytes bigint NOT NULL CHECK (payload_bytes >= 0),
+      state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done')),
+      consumer_name text,
+      checksum text,
+      queued_at timestamptz NOT NULL DEFAULT now(),
+      started_at timestamptz,
+      finished_at timestamptz
     );
-    INSERT INTO scaler_signal (id, active) VALUES (1, false), (2, false)
-      ON CONFLICT (id) DO NOTHING;
 ---
 apiVersion: v1
 kind: Service
@@ -130,8 +135,44 @@ spec:
           type: RuntimeDefault
       containers:
         - name: worker
-          image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
-          command: ["sh", "-c", "while :; do sleep 30; done"]
+          image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+          env:
+            - name: PGHOST
+              value: keda-signal-db.cnpj-intel.svc.cluster.local
+            - name: PGDATABASE
+              value: keda_signal
+            - name: PGUSER
+              value: scaler
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keda-signal-db
+                  key: password
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command: ["sh", "-ec"]
+          args:
+            - |
+              # Match PostgreSQL initialization for the generated hex password file.
+              PGPASSWORD="$(printf '%s' "$PGPASSWORD")"; export PGPASSWORD
+              while :; do
+                job="$(psql -X -qAt -v ON_ERROR_STOP=1 -c "WITH candidate AS (SELECT id FROM validation_jobs WHERE state = 'queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE validation_jobs j SET state = 'running', consumer_name = '$POD_NAME', started_at = now() FROM candidate WHERE j.id = candidate.id RETURNING j.id || '|' || j.archive_name || '|' || j.payload_bytes")"
+                if [ -z "$job" ]; then sleep 2; continue; fi
+                IFS='|' read -r job_id archive_name payload_bytes <<EOF
+              $job
+              EOF
+                # Bounded deterministic metadata checksum, not validation of ZIP contents.
+                checksum="$(printf '%s:%s' "$archive_name" "$payload_bytes" | md5sum | cut -d ' ' -f 1)"
+                # Demo processing window is deliberate (32s) for visible 0→2→0 autoscaling.
+                sleep 32
+                psql -X -q -v ON_ERROR_STOP=1 -v id="$job_id" -v checksum="$checksum" \
+                  <<'SQL'
+              UPDATE validation_jobs SET state='done', checksum=:'checksum', finished_at=now()
+                WHERE id=:'id' AND state='running';
+              SQL
+              done
           resources:
             requests:
               cpu: 25m
@@ -175,7 +216,8 @@ spec:
     horizontalPodAutoscalerConfig:
       behavior:
         scaleDown:
-          stabilizationWindowSeconds: 0
+          # Keep both consumers while the last 32s demo job can still be in flight.
+          stabilizationWindowSeconds: 60
           policies:
             - type: Percent
               value: 100
@@ -188,7 +230,7 @@ spec:
         userName: scaler
         dbName: keda_signal
         sslmode: disable
-        query: "SELECT COUNT(*) FROM scaler_signal WHERE active = TRUE"
+        query: "SELECT COUNT(*) FROM validation_jobs WHERE state IN ('queued', 'running')"
         targetQueryValue: "1"
         activationTargetQueryValue: "0"
       authenticationRef:

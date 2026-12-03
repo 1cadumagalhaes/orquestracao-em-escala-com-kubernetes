@@ -2,7 +2,7 @@
 
 ## 03/12/2026, 02:34 — Airflow 3.4.0, por decisão de Cadu
 
-Alvo único `linux/amd64`. O chart oficial `apache-airflow/airflow` **1.22.0** declara `appVersion: 3.2.2` e não embarca 3.4.0. A combinação **não tem suporte de upstream demonstrado**: foi renderizada/lintada por nós; validação de lançamento e execução permanece pendente. Fixar `airflowVersion: "3.4.0"` para as ramificações do chart, `defaultAirflowRepository: apache/airflow`, `defaultAirflowTag: "3.4.0"`; limpar `defaultAirflowDigest` e `images.airflow.digest` para não herdar o digest 3.1.8. Pin do Dockerfile de dependências: digest oficial amd64 `sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4`. Imagem própria por `kind load docker-image`, sem registry, com `Never`.
+Alvo único `linux/amd64`. O chart oficial `apache-airflow/airflow` **1.22.0** declara `appVersion: 3.2.2` e não embarca 3.4.0. **Combinação não suportada oficialmente, testada por nós no kind:** lint/render com `airflowVersion` explícito, cold boot, migração, GitDagBundle e DAG CNPJ do recorte real. A migração e o Job de usuário precisaram de dois reinícios iniciais, mas completaram; ver [airflow-3.4.0.md](airflow-3.4.0.md). Fixar `airflowVersion: "3.4.0"` para as ramificações do chart, `defaultAirflowRepository: apache/airflow`, `defaultAirflowTag: "3.4.0"`; limpar `defaultAirflowDigest` e `images.airflow.digest` para não herdar o digest 3.1.8. Pin do Dockerfile de dependências: digest oficial amd64 `sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4`. Imagem própria por `kind load docker-image`, sem registry, com `Never`.
 
 ### Pré-flight — VERIFICADO
 
@@ -59,11 +59,21 @@ A imagem oficial usa Python **3.13.18**. O alvo do projeto passa a Python 3.13; 
 
 ### KEDA (aula 4.2)
 
-KubernetesExecutor cria pods de task e não oferece um Deployment de workers Airflow para o KEDA. A demonstração anterior escalou **o Deployment do laboratório `keda-signal-worker`**, acionado por pendências simuladas na tabela PostgreSQL, não workers do Airflow. Prova histórica e comandos em [keda.md](keda.md); a repetição pós-troca e o consumo de fila real ainda **não verificados**. Não ativar `workers.celery.keda` em KubernetesExecutor.
+KubernetesExecutor cria pods de task e não oferece um Deployment de workers Airflow para o KEDA. A demonstração atual escala **o Deployment do laboratório `keda-signal-worker`**, não workers do Airflow. Ele consome uma fila PostgreSQL de trabalhos sobre os metadados dos ZIPs; não abre o conteúdo de cada ZIP. O scaler conta jobs `queued` + `running`. Não ativar `workers.celery.keda` em KubernetesExecutor.
+
+```text
+$ bash scripts/keda-smoke.sh  # seleção após Airflow 3.4.0
+worker replicas: desired=0 actual=0 ready=0
+worker replicas: desired=2 actual=2 ready=2
+worker replicas: desired=0 actual=0 ready=0
+KEDA PostgreSQL job smoke passed: 2 real input-size validation records; distinct consumers; 0 -> 2 -> 0 ready workers.
+```
+
+Logs dos dois jobs `done` e os contornos de senha e estabilização estão em [keda.md](keda.md).
 
 ### Pendências
 
-Runtime em kind zerado, log da migração, task pod 3.4.0, GitDagBundle com import do `src/`, reexecução do KEDA e a métrica/painel CNPJ permanecem **NÃO VERIFICADOS** para o novo alvo. O primeiro commit local `db64aff` foi produzido antes da troca e fixa 3.1.8 na fonte da DAG; a origem Git precisa refletir a revisão de 3.4.0 antes de rodar.
+Cold boot, migração e HTTP 200: [airflow-3.4.0.md](airflow-3.4.0.md). `GitDagBundle` e DAG CNPJ do recorte real: [airflow-cnpj.md](airflow-cnpj.md). O primeiro commit `db64aff` é histórico (3.1.8); o segundo, `bd0657b`, é a fonte 3.4.0 usada pelos pods. A métrica do mart, o painel e o alerta em arquivo foram verificados separadamente em [observabilidade.md](observabilidade.md).
 
 ## Referência de engenharia — VERIFICADO (somente leitura)
 

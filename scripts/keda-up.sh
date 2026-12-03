@@ -47,4 +47,4 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" create secret generic keda-signal-db \
   kubectl --kubeconfig "$KUBECONFIG_FILE" apply -f - >/dev/null
 kubectl --kubeconfig "$KUBECONFIG_FILE" apply -f "$ROOT/infra/keda/workloads.yaml"
 kubectl --kubeconfig "$KUBECONFIG_FILE" -n cnpj-intel rollout status deployment/keda-signal-db --timeout=180s
-printf 'KEDA 2.17.2 and PostgreSQL-backed synthetic scaler applied to %s.\n' "$EXPECTED_CONTEXT"
+printf 'KEDA 2.17.2 and PostgreSQL validation queue applied to %s.\n' "$EXPECTED_CONTEXT"

@@ -40,3 +40,28 @@ Created Workflow argo-smoke-rckl8
 Workflow argo-smoke-rckl8 phase=Succeeded; output: argo-workflows-local-proof: ok
 exit=0
 ```
+
+## Replay após o cold boot do Airflow 3.4.0 — VERIFICADO
+
+O primeiro wrapper de serviço não incluía `~/.local/bin`: `argo-up: kubeconform is required`. Com o PATH correto, os mesmos manifestos foram aplicados no kind; não configurei Git, sync ou instalação de produção.
+
+```text
+$ bash scripts/argo-up.sh && bash scripts/argo-smoke.sh  # trecho final
+deployment.apps/argocd-dex-server condition met
+deployment.apps/argocd-notifications-controller condition met
+deployment.apps/argocd-redis condition met
+deployment.apps/argocd-repo-server condition met
+deployment.apps/argocd-server condition met
+partitioned roll out complete: 1 new pods have been updated...
+deployment.apps/argo-server condition met
+deployment.apps/workflow-controller condition met
+Argo CD v3.6.4 and Argo Workflows v4.1.7 installed and Ready in kind-cnpj-intel-5861.
+$ bash scripts/argo-smoke.sh
+BusyBox pinned OCI index includes linux/amd64 and linux/arm64
+Argo CD API healthy (version v3.6.4); no Git repo configured and no sync performed.
+Created Workflow argo-smoke-rzrhk
+Workflow argo-smoke-rzrhk phase=Succeeded; output: argo-workflows-local-proof: ok
+$ systemctl --user show alura-5861-argo34-final -p Result -p ExecMainStatus
+Result=success
+ExecMainStatus=0
+```
