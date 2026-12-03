@@ -61,7 +61,7 @@ kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-586
   port-forward svc/cnpj-intel-5861-api-server 8080:8080
 ```
 
-**Na tela:** `helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 …`, `STATUS: deployed`, Job de migração `Complete` com `Database migration done!`, sete pods `Running` (scheduler, dag-processor, api-server, triggerer, postgresql, statsd, create-user concluído) e `HTTP 200` na raiz. O serviço é `api-server`, não `webserver`. **Erro provável:** migração em `CrashLoopBackOff` com `password authentication failed` = segredo com LF extra; `scripts/airflow-up.sh` monta a URI com `quote_from_bytes`. `8080` ocupada = `18081:8080`. `helm.airflow.apache.org` responde `000`; o repo é `https://airflow.apache.org`.
+**Na tela:** `helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 …`, `STATUS: deployed`, Job de migração `Complete` com `Database migration done!`, **seis pods `Running`** (scheduler, dag-processor, api-server, triggerer, postgresql, statsd), os Jobs de migração e de criação de usuário `Completed` (o Helm os remove depois) e `HTTP 200` na raiz. O serviço é `api-server`, não `webserver`. **Erro provável:** migração em `CrashLoopBackOff` com `password authentication failed` = segredo com LF extra; `scripts/airflow-up.sh` monta a URI com `quote_from_bytes`. `8080` ocupada = `18081:8080`. `helm.airflow.apache.org` responde `000`; o repo é `https://airflow.apache.org`.
 
 ## Aula 3.2 — DAGs vindo de um bundle Git local
 
@@ -95,7 +95,7 @@ k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-
 "${k[@]}" get pods -l dag_id=cnpj_market,kubernetes_executor=True -w
 ```
 
-**Na tela:** oito pods (`source_archives`, cinco `build_silver` mapeadas, `build_gold`, `build_mart`) em `Completed`, run `success` em ~50 s; gold `rows=384 unmatched=0 conflicts=0` e mart `rows=310`. **Erro provável:** menos pods que o esperado = `mode=full` sem os 23 arquivos; `max_active_tis_per_dag=1` faz a silver rodar em série, então não espere oito pods simultâneos. Run parado em `queued` = executor sem permissão de criar pods; confira `allowPodLaunching`.
+**Na tela:** oito pods (`source_archives`, cinco `build_silver` mapeadas, `build_gold`, `build_mart`) em `Completed`, run `success` em **52 s**; gold `rows=384 unmatched=0 conflicts=0` e mart `rows=310`. **Erro provável:** menos pods que o esperado = `mode=full` sem os 23 arquivos; `max_active_tis_per_dag=1` faz a silver rodar em série, então não espere oito pods simultâneos. Run parado em `queued` = executor sem permissão de criar pods; confira `allowPodLaunching`.
 
 ## Aula 3.5 — escala: o mês completo no kind
 
