@@ -1,0 +1,21 @@
+# Overlay for local GitDagBundle from a committed bare mirror on each kind node.
+config:
+  dag_processor:
+    dag_bundle_config_list: '[{"name":"cnpj-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"master","subdir":"dags","repo_url":"file:///opt/course/dag-origin/repo.git"}}]'
+
+dags:
+  persistence:
+    enabled: false
+  gitSync:
+    enabled: false
+
+# Top-level chart lists override the base course-dags mount; no loose DAG mount.
+volumes:
+  - name: dag-origin
+    hostPath:
+      path: /opt/course/dag-origin/repo.git
+      type: Directory
+volumeMounts:
+  - name: dag-origin
+    mountPath: /opt/course/dag-origin/repo.git
+    readOnly: true

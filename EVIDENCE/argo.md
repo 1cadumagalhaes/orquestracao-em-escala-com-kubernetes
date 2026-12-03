@@ -1,0 +1,42 @@
+# Argo no kind
+
+**VERIFICADO** — Argo CD: API local, sem configurar Git ou sincronizar apps. Argo Workflows: execução local de um contêiner.
+
+O primeiro Workflow falhou por falta de `create` em `workflowtaskresults`; a conta `course-workflow-executor` recebeu apenas `create` e `patch` desse recurso no namespace `argo`.
+
+```text
+  message: 'wait: Error (exit code 64): workflowtaskresults.argoproj.io is forbidden:
+    User "system:serviceaccount:argo:argo" cannot create resource "workflowtaskresults"
+```
+
+```text
+$ bash scripts/argo-up.sh (last apply and readiness lines)
+rolebinding.rbac.authorization.k8s.io/argo-binding serverside-applied
+rolebinding.rbac.authorization.k8s.io/argo-server-binding serverside-applied
+configmap/workflow-controller-configmap serverside-applied
+service/argo-server serverside-applied
+priorityclass.scheduling.k8s.io/workflow-controller serverside-applied
+deployment.apps/argo-server serverside-applied
+deployment.apps/workflow-controller serverside-applied
+serviceaccount/course-workflow-executor created
+role.rbac.authorization.k8s.io/course-workflow-task-results created
+rolebinding.rbac.authorization.k8s.io/course-workflow-task-results created
+deployment.apps/argocd-applicationset-controller condition met
+deployment.apps/argocd-dex-server condition met
+deployment.apps/argocd-notifications-controller condition met
+deployment.apps/argocd-redis condition met
+deployment.apps/argocd-repo-server condition met
+deployment.apps/argocd-server condition met
+partitioned roll out complete: 1 new pods have been updated...
+deployment.apps/argo-server condition met
+deployment.apps/workflow-controller condition met
+Argo CD v3.6.4 and Argo Workflows v4.1.7 installed and Ready in kind-cnpj-intel-5861.
+exit=0
+
+$ bash scripts/argo-smoke.sh
+BusyBox pinned OCI index includes linux/amd64 and linux/arm64
+Argo CD API healthy (version v3.6.4); no Git repo configured and no sync performed.
+Created Workflow argo-smoke-rckl8
+Workflow argo-smoke-rckl8 phase=Succeeded; output: argo-workflows-local-proof: ok
+exit=0
+```

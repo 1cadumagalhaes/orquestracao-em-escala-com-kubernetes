@@ -1,0 +1,130 @@
+# Values for apache-airflow/airflow 1.20.0 (Airflow 3.1.8).
+executor: KubernetesExecutor
+defaultAirflowDigest: sha256:740da888bf8367e75e6db8c8cd62c4d7b4e6744cdf0e9b53bf4467458f8dadab
+allowPodLaunching: true
+allowJobLaunching: false
+
+# Passwords and signing keys are supplied by scripts/airflow-up.sh as pre-created
+# Kubernetes Secrets. No secret values belong in this file or Helm release values.
+data:
+  metadataSecretName: airflow-metadata
+fernetKeySecretName: airflow-fernet
+apiSecretKeySecretName: airflow-api-secret
+jwtSecretName: airflow-jwt-secret
+webserverSecretKeySecretName: airflow-webserver-secret
+
+# The official chart installs its Bitnami PostgreSQL dependency in kind.
+postgresql:
+  enabled: true
+  image:
+    registry: docker.io
+    repository: bitnamilegacy/postgresql
+    tag: 16.6.0-debian-12-r0
+    digest: sha256:8a7826fa70627ffd2d90d60356be4e8978b051934aaf3e685bf363d550cec487
+  primary:
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {memory: 1Gi}
+  auth:
+    enablePostgresUser: true
+    username: airflow
+    database: airflow
+    existingSecret: airflow-postgresql-auth
+redis:
+  enabled: false
+
+config:
+  core:
+    load_examples: 'False'
+    dags_folder: /opt/airflow/dags
+  dag_processor:
+    dag_bundle_config_list: '[{"name":"dags-folder","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{"path":"/opt/airflow/dags"}}]'
+  kubernetes_executor:
+    delete_worker_pods: 'False'
+    delete_worker_pods_on_failure: 'False'
+    worker_pods_creation_batch_size: '1'
+
+# LocalDagBundle source. HostPath is mounted read-only on kind nodes and
+# propagated to executor worker pods through podTemplate.
+dags:
+  persistence:
+    enabled: false
+  gitSync:
+    enabled: false
+  mountPath: /opt/airflow/dags
+
+# Use the chart's worker pod template (including auth, execution API and config).
+volumes:
+  - name: course-dags
+    hostPath:
+      path: /opt/course/dags
+      type: Directory
+volumeMounts:
+  - name: course-dags
+    mountPath: /opt/airflow/dags
+    readOnly: true
+
+dagProcessor:
+  enabled: true
+  resources:
+    requests: {cpu: 300m, memory: 640Mi}
+    limits: {memory: 1536Mi}
+
+scheduler:
+  resources:
+    requests: {cpu: 400m, memory: 640Mi}
+    limits: {memory: 1536Mi}
+
+triggerer:
+  resources:
+    requests: {cpu: 150m, memory: 384Mi}
+    limits: {memory: 1Gi}
+
+workers:
+  kubernetes:
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {memory: 1536Mi}
+
+apiServer:
+  enabled: true
+  resources:
+    requests: {cpu: 500m, memory: 768Mi}
+    limits: {memory: 2Gi}
+  service:
+    type: NodePort
+    ports:
+      - name: api-server
+        port: 8080
+        nodePort: 30080
+
+webserver:
+  enabled: false
+
+createUserJob:
+  enabled: true
+  useHelmHooks: false
+  applyCustomEnv: true
+  env:
+    - name: AIRFLOW_ADMIN_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: airflow-admin-auth
+          key: password
+  command: ["bash", "-c"]
+  args:
+    - exec airflow users create --role Admin --username admin --email admin@example.invalid --firstname Local --lastname Admin --password "$AIRFLOW_ADMIN_PASSWORD"
+  defaultUser:
+    role: Admin
+    username: admin
+    email: admin@example.invalid
+    firstName: Local
+    lastName: Admin
+
+migrateDatabaseJob:
+  enabled: true
+  useHelmHooks: false
+
+logs:
+  persistence:
+    enabled: false

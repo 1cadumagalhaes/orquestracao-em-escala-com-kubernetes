@@ -1,0 +1,195 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keda-signal-db-init
+  namespace: cnpj-intel
+data:
+  001-init.sql: |
+    CREATE TABLE IF NOT EXISTS scaler_signal (
+      id integer PRIMARY KEY,
+      active boolean NOT NULL DEFAULT false
+    );
+    INSERT INTO scaler_signal (id, active) VALUES (1, false), (2, false)
+      ON CONFLICT (id) DO NOTHING;
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keda-signal-db
+  namespace: cnpj-intel
+  labels:
+    app.kubernetes.io/name: keda-signal-db
+    app.kubernetes.io/part-of: cnpj-intel
+spec:
+  selector:
+    app.kubernetes.io/name: keda-signal-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keda-signal-db
+  namespace: cnpj-intel
+  labels:
+    app.kubernetes.io/name: keda-signal-db
+    app.kubernetes.io/part-of: cnpj-intel
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: keda-signal-db
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: keda-signal-db
+        app.kubernetes.io/part-of: cnpj-intel
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: keda_signal
+            - name: POSTGRES_USER
+              value: scaler
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keda-signal-db
+                  key: password
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "scaler", "-d", "keda_signal"]
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 20
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "scaler", "-d", "keda_signal"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: init
+          configMap:
+            name: keda-signal-db-init
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keda-signal-worker
+  namespace: cnpj-intel
+  labels:
+    app.kubernetes.io/name: keda-signal-worker
+    app.kubernetes.io/part-of: cnpj-intel
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: keda-signal-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: keda-signal-worker
+        app.kubernetes.io/part-of: cnpj-intel
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          command: ["sh", "-c", "while :; do sleep 30; done"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: keda-signal-db-auth
+  namespace: cnpj-intel
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: keda-signal-db
+      key: password
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: keda-signal-worker
+  namespace: cnpj-intel
+spec:
+  scaleTargetRef:
+    name: keda-signal-worker
+  pollingInterval: 5
+  cooldownPeriod: 10
+  minReplicaCount: 0
+  maxReplicaCount: 2
+  fallback:
+    failureThreshold: 3
+    replicas: 0
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+  triggers:
+    - type: postgresql
+      metadata:
+        host: keda-signal-db.cnpj-intel.svc.cluster.local
+        port: "5432"
+        userName: scaler
+        dbName: keda_signal
+        sslmode: disable
+        query: "SELECT COUNT(*) FROM scaler_signal WHERE active = TRUE"
+        targetQueryValue: "1"
+        activationTargetQueryValue: "0"
+      authenticationRef:
+        name: keda-signal-db-auth
