@@ -42,6 +42,201 @@ uv run --locked cnpj-intel --root .local/receita --month 2026-11 --offline mart
 
 ## Aula 2.x — cluster, Pod, Job, CronJob e OOM
 
+### 2.2 — cluster e recursos
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ grep -n 'up\.sh' GUIA.md | head
+46:bash scripts/kind-up.sh
+47:bash scripts/fundamentals-up.sh
+59:bash scripts/up.sh
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ bash scripts/kind-up.sh
+$ bash scripts/fundamentals-up.sh
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl cluster-info
+Kubernetes control plane is running at https://127.0.0.1:42651
+CoreDNS is running at https://127.0.0.1:42651/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get ns
+NAME                 STATUS   AGE
+airflow              Active   6h24m
+argo                 Active   5h1m
+argo-demo            Active   4h56m
+argocd               Active   5h1m
+cnpj-intel           Active   5h58m
+default              Active   6h25m
+keda                 Active   5h58m
+kube-node-lease      Active   6h25m
+kube-public          Active   6h25m
+kube-system          Active   6h25m
+local-path-storage   Active   6h25m
+monitoring           Active   5h55m
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl describe node cnpj-intel-5861-worker   (trecho Allocatable)
+Allocatable:
+  cpu:                12
+  ephemeral-storage:  1022060990464
+  hugepages-1Gi:      0
+  hugepages-2Mi:      0
+  memory:             32777104Ki
+  pods:               110
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl describe node cnpj-intel-5861-worker   (trecho Allocated resources)
+Allocated resources:
+  (Total limits may be over 100 percent, i.e., overcommitted.)
+  Resource           Requests      Limits
+  --------           --------      ------
+  cpu                2200m (18%)   2250m (18%)
+  memory             4018Mi (12%)  10Gi (31%)
+  ephemeral-storage  0 (0%)        0 (0%)
+  hugepages-1Gi      0 (0%)        0 (0%)
+  hugepages-2Mi      0 (0%)        0 (0%)
+```
+
+### 2.3 — Pods, Jobs e CronJobs
+
+Os quatro objetos moram num arquivo só:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ grep -rln 'kind: Pod\|kind: Job\|kind: CronJob' --include='*.yaml' . | sort
+./infra/fundamentals/namespace.yaml
+./infra/observability/prometheus.yaml
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ grep -n 'image:' infra/fundamentals/namespace.yaml
+74:      image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+108:      image: python:3.13.7-alpine@sha256:9ba6d8cbebf0fb6546ae71f2a1c14f6ffd2fdab83af7fa5669734ef30ad48844
+150:          image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+195:              image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+```
+
+(74 = Pod `fundamentals-normal`; 108 = Pod `fundamentals-oom`; 150 = Job; 195 = CronJob.)
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl apply -f /tmp/aula23/pod-fundamentals-normal.yaml
+pod/fundamentals-normal created
+$ kubectl apply -f /tmp/aula23/job-fundamentals-job.yaml
+job.batch/fundamentals-job created
+$ kubectl apply -f /tmp/aula23/cronjob-fundamentals-cronjob.yaml
+cronjob.batch/fundamentals-cronjob created
+```
+
+Os arquivos em `/tmp/aula23` são cópias dos documentos do repo, mesmo `spec`; na aula vale `kubectl apply -f` com o documento extraído do arquivo.
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl wait --for=condition=Ready pod/fundamentals-normal --timeout=60s
+pod/fundamentals-normal condition met
+$ kubectl wait --for=condition=Complete job/fundamentals-job --timeout=90s
+job.batch/fundamentals-job condition met
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get pods
+NAME                             READY   STATUS      RESTARTS   AGE
+fundamentals-job-mqs7f           0/1     Completed   0          5s
+fundamentals-normal              1/1     Running     0          5s
+fundamentals-oom                 0/1     OOMKilled   0          5h58m
+keda-signal-db-8bb7dcdcc-mmfqh   1/1     Running     0          5h57m
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl logs pod/fundamentals-normal
+(sem saída)
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get jobs
+NAME               STATUS     COMPLETIONS   DURATION   AGE
+fundamentals-job   Complete   1/1           5s         5s
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl logs job/fundamentals-job
+job-complete
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get cronjob fundamentals-cronjob
+NAME                   SCHEDULE       TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE   AGE
+fundamentals-cronjob   */15 * * * *   <none>     False     0        30s             9m43s
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get jobs
+NAME                            STATUS     COMPLETIONS   DURATION   AGE
+fundamentals-cronjob-29938215   Complete   1/1           4s         30s
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get pods
+NAME                                  READY   STATUS      RESTARTS   AGE
+fundamentals-cronjob-29938215-668v4   0/1     Completed   0          30s
+fundamentals-normal                   1/1     Running     0          9m43s
+fundamentals-oom                      0/1     OOMKilled   0          6h8m
+keda-signal-db-8bb7dcdcc-mmfqh        1/1     Running     0          6h7m
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl logs fundamentals-cronjob-29938215-668v4
+cronjob-ran
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl get job fundamentals-cronjob-29938215 -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}'
+CronJob/fundamentals-cronjob
+```
+
+O Job avulso tem `ttlSecondsAfterFinished: 300` e some em ~5 min; o Job filho do CronJob só nasce a cada 15 min; o Pod normal não imprime log — o log com conteúdo é o do Job e o do CronJob.
+
 ```bash
 bash scripts/kind-up.sh
 bash scripts/fundamentals-up.sh
@@ -85,6 +280,75 @@ bash scripts/airflow-cnpj-up.sh
 
 **Na tela:** build `linux/amd64` com `uv export --locked`, `kind load docker-image cnpj-intel-airflow:3.4.0`, `REVISION` nova do release e `CNPJ DAG ready`. **Erro provável:** `ErrImageNeverPull` = tag ausente no nó; repita o `kind load` e confira `imagePullPolicy: Never`. `/cnpj-data` inexistente no pod = hostPath não criado no worker; os três primeiros comandos são obrigatórios.
 
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ helm -n airflow list
+NAME           	NAMESPACE	REVISION	UPDATED                               	STATUS  	CHART         	APP VERSION
+cnpj-intel-5861	airflow  	8       	2026-12-03 07:03:51.02775005 -0300 -03	deployed	airflow-1.22.0	3.2.2
+```
+
+`CHART` é `airflow-1.22.0` e `APP VERSION 3.2.2` é metadado do chart; os pods rodam `apache/airflow:3.4.0` por override no values.
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl -n airflow get pods -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}' | sort -u
+apache/airflow:3.4.0
+apache/airflow:3.4.0 apache/airflow:3.4.0
+cnpj-intel-airflow:3.4.0
+docker.io/bitnamilegacy/postgresql@sha256:8a7826fa70627ffd2d90d60356be4e8978b051934aaf3e685bf363d550cec487
+quay.io/prometheus/statsd-exporter:v0.30.0
+```
+
+Imagem local chegando no nó:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861
+Image: "cnpj-intel-airflow:3.4.0" with ID "sha256:cf9cdd6452e63b2cfd00dcd3e3f22b8a7007fcf68e62f8cd06c1abb03f3d56cb" not yet present on node "cnpj-intel-5861-worker", loading...
+Image: "cnpj-intel-airflow:3.4.0" with ID "sha256:cf9cdd6452e63b2cfd00dcd3e3f22b8a7007fcf68e62f8cd06c1abb03f3d56cb" not yet present on node "cnpj-intel-5861-control-plane", loading...
+```
+
+O `kind load` imprime "not yet present … loading…" mesmo quando a imagem já está no nó.
+
+O erro da 3.3, na tela, e como sai:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl -n errprobe describe pod pull-probe   (seção Containers)
+Containers:
+  pull-probe:
+    Container ID:  
+    Image:         cnpj-intel-airflow:0.0.0-probe
+    Image ID:      
+    Port:          <none>
+    Host Port:     <none>
+    Command:
+      sleep
+      30
+    State:          Waiting
+      Reason:       ErrImageNeverPull
+    Ready:          False
+    Restart Count:  0
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ kubectl -n errprobe describe pod pull-probe   (Events)
+Events:
+  Type     Reason             Age              From               Message
+  ----     ------             ----             ----               -------
+  Normal   Scheduled          2s               default-scheduler  Successfully assigned errprobe/pull-probe to cnpj-intel-5861-worker
+  Warning  ErrImageNeverPull  2s (x2 over 2s)  kubelet            spec.containers{pull-probe}: Container image "cnpj-intel-airflow:0.0.0-probe" is not present with pull policy of Never
+  Warning  Failed             2s (x2 over 2s)  kubelet            spec.containers{pull-probe}: Error: ErrImageNeverPull
+```
+
+O erro foi reproduzido com uma tag que não existe (`cnpj-intel-airflow:0.0.0-probe`) num namespace descartável (`errprobe`), porque a `3.4.0` já está nos dois nós; com `imagePullPolicy: Never` o kubelet diz `ErrImageNeverPull`, nunca `ImagePullBackOff`.
+
 ## Aula 3.4 — a DAG mapeada, um pod por task
 
 ```bash
@@ -97,6 +361,28 @@ k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-
 
 **Na tela:** oito pods (`source_archives`, cinco `build_silver` mapeadas, `build_gold`, `build_mart`) em `Completed`, run `success` em **52 s**; gold `rows=384 unmatched=0 conflicts=0` e mart `rows=310`. **Erro provável:** menos pods que o esperado = `mode=full` sem os 23 arquivos; `max_active_tis_per_dag=1` faz a silver rodar em série, então não espere oito pods simultâneos. Run parado em `queued` = executor sem permissão de criar pods; confira `allowPodLaunching`.
 
+Onde mora o `src/` quando a task roda:
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ grep -n 'COPY\|no-emit-project' Dockerfile
+6:COPY pyproject.toml uv.lock ./
+8:    && uv export --locked --no-dev --no-emit-project --output-file /tmp/requirements.txt \
+```
+
+*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
+
+```
+$ grep -n 'mountPath\|mount_path' infra/airflow/values.yaml infra/airflow/git-bundle-values.yaml dags/cnpj_market.py
+infra/airflow/values.yaml:60:  mountPath: /opt/airflow/dags
+infra/airflow/values.yaml:70:    mountPath: /opt/airflow/dags
+infra/airflow/git-bundle-values.yaml:20:    mountPath: /opt/course/dag-origin/repo.git
+dags/cnpj_market.py:43:                    volume_mounts=[k8s.V1VolumeMount(name="cnpj-data", mount_path="/cnpj-data")],
+```
+
+A imagem copia só `pyproject.toml` e `uv.lock`; o `src/` chega pelo clone do `GitDagBundle` em `/tmp/airflow/dag_bundles/cnpj-git/versions/<sha>/src`, e o DAG aponta `Path(__file__).parent.parent / "src"` — o código mora no bundle, não na imagem e não em volume.
+
 ## Aula 3.5 — escala: o mês completo no kind
 
 ```bash
@@ -105,9 +391,9 @@ k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-
 "${k[@]}" get pods -l dag_id=cnpj_market,kubernetes_executor=True -w
 ```
 
-**Na tela (medido em 03/12):** **26 pods** (`1 source + 23 silver + gold + mart`), `success` em **589 s**, gold `74.373.417` com `conflicts=51` e mart `551.947`. Disco: **~40 GB** livres no worker (32,3 GB em repouso, 40,5 GB de pico com spill do DuckDB). **Erro provável:** pod `Evicted` ou `OOMKilled` em gold = limite de 4 GiB apertado para o mês; o pico `memory.peak` encosta no teto por page cache. Disco cheio no meio do gold = limpe `full/tmp` e libere espaço; o spill some ao fechar a conexão.
+**Não roda ao vivo — o corte é declarado em voz alta.** O mês completo não é executado na gravação: a prova é a medição já registrada em 03/12 no kind ([escala-3.4.0.md](EVIDENCE/escala-3.4.0.md)), no run `cnpj-git-full-20261203031320`: `state=success` em **589 s**, gold `74373417` (`unmatched=0`, `conflicts=51`) e mart `551947`. Foram **26 pods** no total (`1 source + 23 silver + gold + mart`; 25 `Succeeded` e 1 ainda `Running` no instante do snapshot, com `exit=0`), mas a silver é **serial** — `max_active_tis_per_dag=1` — e o pico simultâneo medido foi **2 pods**, o gold sobre o último silver. Disco: 32,3 GB em repouso e **40,5 GB de pico** com o spill do DuckDB. **Erro provável:** pod `Evicted` ou `OOMKilled` em gold = limite de 4 GiB apertado para o mês; o pico `memory.peak` encosta no teto por page cache. Disco cheio no meio do gold = limpe `full/tmp` e libere espaço; o spill some ao fechar a conexão.
 
-**A validar no cluster atual:** o mês completo não foi reexecutado depois da renomeação; os números são da execução anterior no kind ([escala-3.4.0.md](EVIDENCE/escala-3.4.0.md)).
+Repetir o mês completo no kind para provar idempotência segue **NÃO VERIFICADO**; o que está provado é a paridade entre desktop e pods sobre a mesma entrada ([errata](EVIDENCE/escala-3.4.0-errata.md)).
 
 ## Aula 3.6 — testes, versão do bundle e reprodutibilidade
 
@@ -128,12 +414,91 @@ bash scripts/keda-up.sh
 kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n cnpj-intel get deploy,pods
 ```
 
+Saída registrada em [keda.md](EVIDENCE/keda.md):
+
+```text
+$ bash scripts/keda-up.sh
+Release "keda" does not exist. Installing it now.
+NAME: keda
+LAST DEPLOYED: Wed Dec  2 22:00:32 2026
+NAMESPACE: keda
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+[notas do chart omitidas]
+deployment "keda-operator" successfully rolled out
+configmap/keda-signal-db-init created
+service/keda-signal-db created
+deployment.apps/keda-signal-db created
+deployment.apps/keda-signal-worker created
+triggerauthentication.keda.sh/keda-signal-db-auth created
+scaledobject.keda.sh/keda-signal-worker created
+Waiting for deployment "keda-signal-db" rollout to finish: 0 of 1 updated replicas are available...
+deployment "keda-signal-db" successfully rolled out
+KEDA 2.17.2 and PostgreSQL-backed synthetic scaler applied to kind-cnpj-intel-5861.
+exit=0
+```
+
 **Na tela:** `keda-signal-db` `Running`, `keda-signal-worker` em `0/0` (zero réplicas em repouso), tabela `validation_jobs` vazia. **Erro provável:** worker em `CrashLoopBackOff` com `password authentication failed` = LF no arquivo de senha; o manifesto remove o LF e recria o `PGPASSWORD`. Namespace `cnpj-intel` sem quota = rode `fundamentals-up.sh` antes.
 
 ## Aula 4.2 — 0 → 2 → 0
 
 ```bash
 bash scripts/keda-smoke.sh
+```
+
+Saída registrada em [keda.md](EVIDENCE/keda.md):
+
+```text
+$ bash scripts/keda-smoke.sh
+PostgreSQL active-row count: 0
+scaledobject.keda.sh/keda-signal-worker condition met
+worker replicas: desired=0 actual=0 ready=0
+
+--- initial metric and HPA ---
+NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE    FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
+keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     True    Unknown   Unknown    Unknown   postgresql   keda-signal-db-auth   44s
+NAME                          REFERENCE                       TARGETS             MINPODS   MAXPODS   REPLICAS   AGE
+keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   <unknown>/1 (avg)   1         2         0          0s
+s0-postgresql target=1 current=
+
+$ kubectl get pods -w -l app.kubernetes.io/name=keda-signal-worker
+PostgreSQL active-row count: 2
+NAME                                  READY   STATUS    RESTARTS   AGE
+keda-signal-worker-5679cbbc68-fwzzz   0/1     Pending   0          0s
+keda-signal-worker-5679cbbc68-fwzzz   0/1     Pending   0          0s
+keda-signal-worker-5679cbbc68-fwzzz   0/1     ContainerCreating   0          0s
+keda-signal-worker-5679cbbc68-fwzzz   0/1     ContainerCreating   0          1s
+keda-signal-worker-5679cbbc68-fwzzz   1/1     Running             0          1s
+keda-signal-worker-5679cbbc68-bcqnf   0/1     Pending             0          0s
+keda-signal-worker-5679cbbc68-bcqnf   0/1     Pending             0          0s
+keda-signal-worker-5679cbbc68-bcqnf   0/1     ContainerCreating   0          0s
+keda-signal-worker-5679cbbc68-bcqnf   0/1     ContainerCreating   0          1s
+keda-signal-worker-5679cbbc68-bcqnf   1/1     Running             0          1s
+worker replicas: desired=2 actual=2 ready=2
+
+--- active synthetic metric (expected 2 replicas) ---
+NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE    FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
+keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     False   Unknown   False      Unknown   postgresql   keda-signal-db-auth   60s
+NAME                          REFERENCE                       TARGETS     MINPODS   MAXPODS   REPLICAS   AGE
+keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   2/1 (avg)   1         2         1          16s
+s0-postgresql target=1 current=2
+PostgreSQL active-row count: 0
+keda-signal-worker-5679cbbc68-bcqnf   1/1     Terminating         0          10s
+keda-signal-worker-5679cbbc68-fwzzz   1/1     Terminating         0          20s
+keda-signal-worker-5679cbbc68-bcqnf   1/1     Terminating         0          10s
+keda-signal-worker-5679cbbc68-fwzzz   1/1     Terminating         0          20s
+worker replicas: desired=0 actual=0 ready=0
+
+--- quiet synthetic metric (expected 0 replicas) ---
+NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE   FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
+keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     True    False    False      Unknown   postgresql   keda-signal-db-auth   70s
+NAME                          REFERENCE                       TARGETS     MINPODS   MAXPODS   REPLICAS   AGE
+keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   2/1 (avg)   1         2         1          26s
+s0-postgresql target=1 current=2
+KEDA PostgreSQL metric smoke passed: 0 -> 2 -> 0 ready workers.
+exit=0
 ```
 
 **Na tela:** `worker replicas: desired=0 actual=0 ready=0` → `desired=2 actual=2 ready=2` → `0/0` de novo; duas linhas `done` com consumidores diferentes e `KEDA PostgreSQL job smoke passed`. **Erro provável:** um consumidor some antes de gravar `done` = estabilização curta; mantenha `scaleDown.stabilizationWindowSeconds: 60`. Não apague job em execução para forçar a volta a zero.
@@ -156,6 +521,29 @@ kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-586
   port-forward svc/grafana 13000:80
 ```
 
+Saída registrada em [observabilidade.md](EVIDENCE/observabilidade.md):
+
+```text
+$ bash scripts/observability-smoke.sh
+Prometheus API query up: job=prometheus value=1
+Grafana datasource API: uid=prometheus type=prometheus access=proxy
+Grafana datasource proxy query up: job=prometheus value=1 (live Prometheus response)
+exit=0
+
+$ bash scripts/observability-smoke.sh 384
+job.batch/cnpj-mart-smoke-1796267313 condition met
+emitted calculated mart establishments=384 file_mtime=1796266411.5783343
+$ GET /api/v1/query?query=cnpj_pipeline_mart_estabelecimentos
+{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"cnpj_pipeline_mart_estabelecimentos","instance":"cnpj-intel-5861-statsd.airflow.svc:9102","job":"airflow-statsd"},"value":[1796267319.183,"384"]}]}}
+Grafana datasource authenticated: Prometheus
+Grafana dashboard API: cnpj-demo
+Grafana datasource proxy: 384
+$ GET /api/v1/alerts (firing rule)
+{"labels": {"alertname": "CnpjDemoVolumeAcimaDoLimiar", "instance": "cnpj-intel-5861-statsd.airflow.svc:9102", "job": "airflow-statsd", "severity": "warning"}, "annotations": {"description": "Exercise threshold (300), not a production threshold.", "summary": "CNPJ demo volume above exercise threshold"}, "state": "firing", "activeAt": "2026-12-03T03:07:23.507323907Z", "value": "3.84e+02"}
+$ tail -1 .local/alerts/alertas.log
+2026-12-03T00:08:39-03:00 CnpjDemoVolumeAcimaDoLimiar firing value=384 threshold=300 (exercise threshold, not production)
+```
+
 Na tela: Prometheus e Grafana `Running`; no dashboard `http://127.0.0.1:13000/d/cnpj-demo/cnpj-demo`, **384** estabelecimentos no mart de `2026-11`. Use `admin` e a senha gerada em `.local/observability/grafana-admin-password`; não mostre o arquivo na gravação. Se `13000:3000` falhar, encaminhe para **80**, porta do Service. Se o painel estiver vazio, confirme que o mart do DAG existe e que `/api/v1/query` retorna `cnpj_pipeline_mart_estabelecimentos`; `up=1` não prova o resultado. [Frame e saídas](EVIDENCE/observabilidade.md).
 
 **Aula 5.2:** no mesmo smoke, a regra `cnpj_pipeline_mart_estabelecimentos > 300` dispara. Mostre `tail -1 .local/alerts/alertas.log` com `firing value=384 threshold=300`. O limiar é didático; não há destino de e-mail ou Slack.
@@ -175,22 +563,32 @@ bash scripts/argo-smoke.sh
 Argo CD v3.6.4 and Argo Workflows v4.1.7 installed and Ready in kind-cnpj-intel-5861.
 BusyBox pinned OCI index includes linux/amd64 and linux/arm64
 Argo CD API healthy (version v3.6.4); sync demo lives in the argo-demo Application (infra/argo/demo).
-Created Workflow argo-smoke-2bgtv
-Workflow argo-smoke-2bgtv phase=Succeeded; output: argo-workflows-local-proof: ok
+Created Workflow argo-smoke-t9l8h
+Workflow argo-smoke-t9l8h phase=Succeeded; output: argo-workflows-local-proof: ok
 ```
 
-Sete pods do Argo CD e dois do Workflows em `Running`:
+Sete pods do Argo CD e dois do Workflows em `Running`, lidos em 03/12 14:52 UTC com o cluster do curso de pé:
 
 ```text
 $ kubectl -n argocd get pods
-argocd-application-controller-0 1/1 Running
-argocd-applicationset-controller-… 1/1 Running
-argocd-dex-server-… 1/1 Running
-argocd-notifications-controller-… 1/1 Running
-argocd-redis-… 1/1 Running
-argocd-repo-server-… 1/1 Running
-argocd-server-… 1/1 Running
-$ kubectl -n argo get workflow
+NAME                                                READY   STATUS    RESTARTS   AGE
+argocd-application-controller-0                     1/1     Running   0          9h
+argocd-applicationset-controller-84955b6657-knhc5   1/1     Running   0          9h
+argocd-dex-server-867b98c584-7bnwr                  1/1     Running   0          9h
+argocd-notifications-controller-67868999-rhjl8      1/1     Running   0          9h
+argocd-redis-7b9f7b78dd-xxvbq                       1/1     Running   0          9h
+argocd-repo-server-c7577d44-jlbg8                   1/1     Running   0          9h
+argocd-server-854cd5596c-x5nz2                      1/1     Running   0          9h
+$ kubectl -n argo get pods
+NAME                                  READY   STATUS    RESTARTS   AGE
+argo-server-56df8bd796-njv82          1/1     Running   0          9h
+workflow-controller-6b75c6cc5-ms2qv   1/1     Running   0          9h
+```
+
+O Workflow da prova, registrado em 03/12 05:09; o objeto não existe mais no cluster (a leitura de agora devolve `No resources found in argo namespace`):
+
+```text
+$ kubectl -n argo get workflow (03/12 05:09)
 NAME               PHASE       STARTED                FINISHED
 argo-smoke-t9l8h   Succeeded   2026-12-03T05:09:51Z   2026-12-03T05:10:01Z
 ```
