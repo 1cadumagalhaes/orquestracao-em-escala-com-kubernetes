@@ -189,3 +189,15 @@ Returned value was: {'file': '/cnpj-data/demo/mart/month=2026-11/establishments.
 ## 9. O que o realinhamento não muda
 
 O bundle do Airflow não precisou de restart manual: `airflow-git-bundle-up.sh` roda `scripts/airflow-up.sh` no fim e o `dag-processor` reprocessa a partir do bare novo. O commit final do guia muda o `HEAD` outra vez; a seção 6 declara a ordem para recompô-lo — e o `REVISION` da tela só é o `HEAD` enquanto o bare estiver no commit atual, que é exatamente o que a seção 6 mede.
+
+## 10. O ciclo inteiro: `1e53f0c` → `9c07833` → `c206a56`
+
+| momento | commit no bare e `REVISION` | como foi lido |
+|---|---|---|
+| início do ciclo | `1e53f0c` (HEAD, sem realinhamento) | `git log -1 --oneline` |
+| medição de 15:04 UTC | `9c0783310d896e53e088202eead2fc04f4bf7c05` | `jsonpath` da `argo-demo`: `Synced Healthy 9c07833… Succeeded` |
+| medição de 15:07 UTC | `c206a56e7874d3020c573eadfb96ce2475361395` | mesmo `jsonpath`, depois de `airflow-git-bundle-up.sh` + `rollout restart` + `refresh` |
+
+**Por que o guia não fixa SHA:** nenhum commit contém o próprio hash — gravar o literal do `REVISION` dentro do guia cria um commit novo, que muda o `HEAD` e desalinha o `REVISION` outra vez. Por isso o guia mostra a igualdade (`REVISION` = `git rev-parse HEAD`) e o literal medido mora aqui.
+
+**Estado final depois desta rodada:** `REVISION` = `HEAD` = o commit que contém este arquivo. O último literal que este arquivo consegue gravar é `c206a56e7874d3020c573eadfb96ce2475361395`, o do ciclo anterior; a leitura do ciclo novo é o próprio `git rev-parse HEAD` do checkout.

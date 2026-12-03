@@ -635,16 +635,16 @@ Se você acabou de rodar `scripts/airflow-git-bundle-up.sh`, reinicie o repo-ser
 "${k[@]}" -n argocd rollout restart deploy/argocd-repo-server
 ```
 
-**Na tela (lido em 03/12 15:04 UTC):**
+**Na tela:**
 
 ```text
-NAME        SYNC     HEALTH    REVISION                                   PHASE
-argo-demo   Synced   Healthy   9c0783310d896e53e088202eead2fc04f4bf7c05   Succeeded
-$ kubectl -n argo-demo get configmap argo-demo-proof -o jsonpath='{.metadata.namespace}/{.data.created-by}'
-argo-demo/argocd-application
+$ kubectl -n argocd get application argo-demo -o jsonpath='{.status.sync.status}{" "}{.status.health.status}{" "}{.status.sync.revision}{" "}{.status.operationState.phase}'
+Synced Healthy <sha> Succeeded
+$ git rev-parse HEAD
+<sha>
 ```
 
-O `REVISION` é o próprio `HEAD` do repositório do curso: `scripts/airflow-git-bundle-up.sh` recompõe o bare local a partir do commit atual, então o commit sincronizado e o `HEAD` coincidem. Commit novo depois disso desalinha de novo — repita a ordem (commit, `airflow-git-bundle-up.sh`, `rollout restart` do repo-server, `refresh`) antes de gravar. O bloco acima é o registro de 03/12 15:04 UTC; **na gravação, mostre `git rev-parse HEAD` ao lado do `REVISION`** — os dois valores têm de ser o mesmo. [Saídas literais](EVIDENCE/argo-sync.md).
+Os dois SHAs são iguais, e o literal medido no ciclo de 03/12 está em [argo-sync.md](EVIDENCE/argo-sync.md): o guia não fixa SHA porque nenhum commit contém o próprio hash, e um commit novo só para gravar o literal desalinharia o `REVISION` de novo. Commit novo depois disso exige repetir a ordem — commit, `airflow-git-bundle-up.sh`, `rollout restart` do repo-server, `refresh`. O que a Application criou no cluster: `kubectl -n argo-demo get configmap argo-demo-proof -o jsonpath='{.metadata.namespace}/{.data.created-by}'` → `argo-demo/argocd-application`.
 
 **Erro provável:** `ComparisonError … app path does not exist` = o arquivo do caminho ainda não está commitado no bare (Argo lê Git, não o diretório de trabalho); commite, rode `scripts/airflow-git-bundle-up.sh` e anote `argocd.argoproj.io/refresh=normal`. `repository not found` = o bare foi recriado e o hostPath do repo-server ficou preso ao inode antigo: o `Application` fica `SYNC=Unknown` com `ComparisonError … failed to list refs: repository not found` e, dentro do pod, `ls /opt/course/dag-origin/repo.git` volta vazio enquanto o nó tem o repositório inteiro; reinicie o repo-server (comando acima) e repita o `refresh`. `file://` recusado = o hostPath do bare não está montado no repo-server; refaça o patch e espere o rollout. Workflow falhando com `workflowtaskresults … forbidden` = RBAC namespaced de `infra/argo/executor-rbac.yaml` e a ServiceAccount `course-workflow-executor`. `kubeconform` ausente = inclua `$HOME/.local/bin` no `PATH`.
 
