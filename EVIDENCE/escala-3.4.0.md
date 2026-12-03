@@ -1,9 +1,11 @@
 # Escala: mês completo no kind — VERIFICADO
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 Run `cnpj-git-full-20261203031320` no Airflow 3.4.0, DAG `cnpj_market` com `mode=full`, sobre os 23 ZIPs reais de `2026-11` copiados para `/opt/course/cnpj-data/full/raw` no worker. Nenhuma amostragem ou recorte: 10 `Empresas`, 10 `Estabelecimentos`, 3 referências.
 
 ```text
-run=cnpj-git-full-20261203031320 datadir=/home/cadu/work/alura/5861-cnpj-intel/.local/airflow/cnpj-git-full-20261203031320
+run=cnpj-git-full-20261203031320 datadir=<repo-antigo>/.local/airflow/cnpj-git-full-20261203031320
 $ airflow dags trigger cnpj_market --run-id cnpj-git-full-20261203031320 --conf {"month":"2026-11","mode":"full"}
 [{"dag_id":"cnpj_market","run_id":"cnpj-git-full-20261203031320","state":"queued"}]
 $ airflow dags list-runs cnpj_market -o json (selected)

@@ -1,5 +1,7 @@
 # Etapa 4 — KEDA e métrica PostgreSQL
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 **VERIFICADO** — `COUNT(*)` em dados sintéticos retornou 0, 2 e 0; o Deployment acompanhou 0 → 2 → 0. A tabela do HPA é uma amostra assíncrona, então o último snapshot ainda pode mostrar a amostra anterior. O campo `FALLBACK` não foi usado para escalar.
 
 ```text
@@ -141,7 +143,7 @@ NAME                          REFERENCE                       TARGETS        MIN
 keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   500m/1 (avg)   1         2         2          4m42s
 s0-postgresql target=1 current=500m
 KEDA PostgreSQL job smoke passed: 2 real input-size validation records; distinct consumers; 0 -> 2 -> 0 ready workers.
-$ systemctl --user show alura-5861-keda-smoke-final -p Result -p ExecMainStatus
+$ systemctl --user show keda-smoke-final -p Result -p ExecMainStatus
 Result=success
 ExecMainStatus=0
 ```

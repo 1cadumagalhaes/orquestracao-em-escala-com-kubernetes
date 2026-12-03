@@ -1,5 +1,7 @@
 # kind desktop lane evidence
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ## Tools and pinned image
 
 Host: `x86_64` (Linux); Docker Engine `29.10.1`.
@@ -32,7 +34,7 @@ The global `~/.kube/config` SHA-256 was `400f14557ff5c70cfd0ca7de39d00142321ee1b
 During implementation, the first generated config failed parsing because the placeholder represented only the repository prefix rather than the full dags path; it was changed to a quoted full-path placeholder. The first post-recreate readiness check also observed the worker as `NotReady` and exited 1; `kubectl wait --for=condition=Ready nodes --all --timeout=5m` was added before the final check. The final create/delete/recreate cycle below passed.
 
 - `scripts/kind-up.sh` — exit 0; created `cnpj-intel-5861`; both control-plane and worker reached `Ready` on Kubernetes `v1.37.0`.
-- `scripts/down.sh` — exit 0; printed `Deleting kind cluster cnpj-intel-5861 owned by project repository /home/cadu/work/alura/5861-cnpj-intel`; deleted only `cnpj-intel-5861-worker` and `cnpj-intel-5861-control-plane`; removed the repo-local kind state and known generated-secret paths. Global kubeconfig hash unchanged.
+- `scripts/down.sh` — exit 0; printed `Deleting kind cluster cnpj-intel-5861 owned by project repository <repo-antigo>`; deleted only `cnpj-intel-5861-worker` and `cnpj-intel-5861-control-plane`; removed the repo-local kind state and known generated-secret paths. Global kubeconfig hash unchanged.
 - `scripts/kind-up.sh` — exit 0 after deletion; recreated the cluster; `kubectl wait --for=condition=Ready nodes --all --timeout=5m` reported both node conditions met; final `kubectl get nodes` showed 2/2 `Ready`.
 - `KUBECONFIG=.local/kind/kubeconfig kind get clusters` output: `cnpj-intel-5861`.
 - Docker inspect verified both nodes bind the repository `dags/` at `/opt/course/dags` with `RW=false`, and control-plane port mapping is `127.0.0.1:18080` -> `30080/tcp`.

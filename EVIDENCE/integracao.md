@@ -1,5 +1,7 @@
 # Integração — `down.sh` → zero → `up.sh`
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 **VERIFICADO** — execução no desktop x86_64. `kind get clusters` consulta o Docker local; os `test ! -e` confirmam a remoção dos arquivos indicados.
 
 ```text
@@ -8,7 +10,7 @@ $ sha256sum /home/cadu/.kube/config
 exit=0
 
 $ bash scripts/down.sh
-Deleting kind cluster cnpj-intel-5861 owned by project repository /home/cadu/work/alura/5861-cnpj-intel
+Deleting kind cluster cnpj-intel-5861 owned by project repository <repo-antigo>
 Deleting cluster "cnpj-intel-5861" ...
 Deleted nodes: ["cnpj-intel-5861-control-plane" "cnpj-intel-5861-worker"]
 Removed repo-local generated secrets.
@@ -19,7 +21,7 @@ $ kind get clusters
 No kind clusters found.
 exit=0
 
-$ test \! -e /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
+$ test \! -e <repo-antigo>/.local/kind/kubeconfig
 exit=0
 
 $ test \! -e .local/airflow/secrets/db-password
@@ -48,7 +50,7 @@ Creating cluster "cnpj-intel-5861" ...
 Set kubectl context to "kind-cnpj-intel-5861"
 You can now use your cluster with:
 
-kubectl cluster-info --context kind-cnpj-intel-5861 --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
+kubectl cluster-info --context kind-cnpj-intel-5861 --kubeconfig <repo-antigo>/.local/kind/kubeconfig
 
 Not sure what to do next? 😅  Check out https://kind.sigs.k8s.io/docs/user/quick-start/
 Set kubectl context to "kind-cnpj-intel-5861"
@@ -57,7 +59,7 @@ node/cnpj-intel-5861-worker condition met
 NAME                            STATUS   ROLES           AGE   VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION             CONTAINER-RUNTIME
 cnpj-intel-5861-control-plane   Ready    control-plane   26s   v1.37.0   172.22.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
 cnpj-intel-5861-worker          Ready    <none>          12s   v1.37.0   172.22.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
-Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
+Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: <repo-antigo>/.local/kind/kubeconfig
 Release "cnpj-intel-5861" does not exist. Installing it now.
 NAME: cnpj-intel-5861
 LAST DEPLOYED: Wed Dec  2 22:05:38 2026
@@ -71,7 +73,7 @@ deployment "cnpj-intel-5861-api-server" successfully rolled out
 Airflow ready: http://127.0.0.1:18080 (NodePort 30080).
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n airflow get pods
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n airflow get pods
 NAME                                            READY   STATUS      RESTARTS      AGE
 cnpj-intel-5861-api-server-7b46897864-ch5j2     1/1     Running     0             2m
 cnpj-intel-5861-create-user-d986z               0/1     Completed   3 (35s ago)   2m
@@ -83,7 +85,7 @@ cnpj-intel-5861-statsd-687ffdb557-v9r4r         1/1     Running     0           
 cnpj-intel-5861-triggerer-0                     2/2     Running     0             2m
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n airflow exec deploy/cnpj-intel-5861-scheduler -c scheduler -- airflow version
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n airflow exec deploy/cnpj-intel-5861-scheduler -c scheduler -- airflow version
 2026-12-03T01:07:41.265857Z [info     ] setup plugin alembic.autogenerate.schemas [alembic.runtime.plugins] loc=plugins.py:37
 2026-12-03T01:07:41.266009Z [info     ] setup plugin alembic.autogenerate.tables [alembic.runtime.plugins] loc=plugins.py:37
 2026-12-03T01:07:41.266108Z [info     ] setup plugin alembic.autogenerate.types [alembic.runtime.plugins] loc=plugins.py:37
@@ -113,14 +115,14 @@ A atualização reutilizou os mesmos nós e não exibiu as credenciais padrão d
 
 ```text
 $ timeout 90s bash scripts/up.sh
-Reusing verified cluster cnpj-intel-5861 for /home/cadu/work/alura/5861-cnpj-intel
+Reusing verified cluster cnpj-intel-5861 for <repo-antigo>
 Set kubectl context to "kind-cnpj-intel-5861"
 node/cnpj-intel-5861-control-plane condition met
 node/cnpj-intel-5861-worker condition met
 NAME                            STATUS   ROLES           AGE     VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION             CONTAINER-RUNTIME
 cnpj-intel-5861-control-plane   Ready    control-plane   8m8s    v1.37.0   172.22.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
 cnpj-intel-5861-worker          Ready    <none>          7m54s   v1.37.0   172.22.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
-Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
+Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: <repo-antigo>/.local/kind/kubeconfig
 Release "cnpj-intel-5861" has been upgraded. Happy Helming!
 NAME: cnpj-intel-5861
 LAST DEPLOYED: Wed Dec  2 22:13:21 2026

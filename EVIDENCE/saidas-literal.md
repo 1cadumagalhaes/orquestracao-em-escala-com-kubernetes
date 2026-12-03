@@ -1,3 +1,5 @@
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ```text
 # Aula 2 (v01) — chamada dentro de scripts/kind-up.sh; última linha do kind
 $ kind create cluster --name "$CLUSTER" --config "$GENERATED_CONFIG" --kubeconfig "$KUBECONFIG_FILE" --wait 5m
@@ -45,7 +47,7 @@ Fundamentals applied to kind-cnpj-intel-5861; generated secret remains local and
 
 ```text
 # Aula 2 (v02) — captura histórica
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get all
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get all
 NAME                         READY   STATUS      RESTARTS   AGE
 pod/fundamentals-job-j4gvg   0/1     Completed   0          10s
 pod/fundamentals-normal      1/1     Running     0          10s
@@ -65,7 +67,7 @@ $ kubectl -n cnpj-intel logs pod/fundamentals-normal
 
 ```text
 # Aula 2 (v02) — log do Job avulso; captura histórica
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel logs job/fundamentals-job
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel logs job/fundamentals-job
 job-complete
 ```
 

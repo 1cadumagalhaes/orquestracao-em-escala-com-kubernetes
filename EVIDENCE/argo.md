@@ -1,5 +1,7 @@
 # Argo no kind
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 **VERIFICADO** — Argo CD: API local, sem configurar Git ou sincronizar apps. Argo Workflows: execução local de um contêiner.
 
 O primeiro Workflow falhou por falta de `create` em `workflowtaskresults`; a conta `course-workflow-executor` recebeu apenas `create` e `patch` desse recurso no namespace `argo`.
@@ -61,7 +63,7 @@ BusyBox pinned OCI index includes linux/amd64 and linux/arm64
 Argo CD API healthy (version v3.6.4); no Git repo configured and no sync performed.
 Created Workflow argo-smoke-rzrhk
 Workflow argo-smoke-rzrhk phase=Succeeded; output: argo-workflows-local-proof: ok
-$ systemctl --user show alura-5861-argo34-final -p Result -p ExecMainStatus
+$ systemctl --user show argo34-final -p Result -p ExecMainStatus
 Result=success
 ExecMainStatus=0
 ```

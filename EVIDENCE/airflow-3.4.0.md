@@ -1,5 +1,7 @@
 # Airflow 3.4.0 — cold boot e validação local
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ## Origem Git e escopo
 
 Segundo commit expressamente autorizado, sem publicar:
@@ -45,7 +47,7 @@ Antes, `airflow version` no scheduler reportava 3.1.8, o checksum do kubeconfig 
 
 ```text
 $ scripts/down.sh && scripts/up.sh (tail of real output)
-kubectl cluster-info --context kind-cnpj-intel-5861 --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
+kubectl cluster-info --context kind-cnpj-intel-5861 --kubeconfig <repo-antigo>/.local/kind/kubeconfig
 
 Thanks for using kind! 😊
 Set kubectl context to "kind-cnpj-intel-5861"
@@ -54,8 +56,8 @@ node/cnpj-intel-5861-worker condition met
 NAME                            STATUS   ROLES           AGE   VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION             CONTAINER-RUNTIME
 cnpj-intel-5861-control-plane   Ready    control-plane   26s   v1.37.0   172.22.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
 cnpj-intel-5861-worker          Ready    <none>          12s   v1.37.0   172.22.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
-Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig
-Cloning into bare repository '/home/cadu/work/alura/5861-cnpj-intel/.local/dag-origin/repo.git.tmp.2733958'...
+Cluster cnpj-intel-5861 is Ready (2 nodes); kubeconfig: <repo-antigo>/.local/kind/kubeconfig
+Cloning into bare repository '<repo-antigo>/.local/dag-origin/repo.git.tmp.2733958'...
 Seeded committed GitDagBundle origin bd0657b7e7d00344eadced8ba2c9329ec2417480 on both kind nodes.
 Release "cnpj-intel-5861" does not exist. Installing it now.
 NAME: cnpj-intel-5861

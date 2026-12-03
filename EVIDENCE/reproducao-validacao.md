@@ -1,6 +1,8 @@
 # Reproduzir a validação estrita e o login local
 
-Do diretório `/home/cadu/work/alura/5861-cnpj-intel`, depois de `bash scripts/argo-up.sh` (gera o schema versionado do Workflow em cache):
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
+Do diretório `<repo-antigo>`, depois de `bash scripts/argo-up.sh` (gera o schema versionado do Workflow em cache):
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"

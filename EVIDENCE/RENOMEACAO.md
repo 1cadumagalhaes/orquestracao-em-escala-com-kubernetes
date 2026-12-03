@@ -1,11 +1,13 @@
 # Renomeação — nome provisório nos registros
 
-**Aviso válido para todos os arquivos de `EVIDENCE/`:** onde aparecer `/home/cadu/work/alura/5861-cnpj-intel`, leia como `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`. O nome antigo era provisório; a renomeação foi decidida em 2026-12-03.
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
+**Aviso válido para todos os arquivos de `EVIDENCE/`:** onde aparecer `<repo-antigo>`, leia como `<repo>`. O nome antigo era provisório; a renomeação foi decidida em 2026-12-03.
 
 As saídas coladas nesses arquivos são literais do momento da captura e **não foram reescritas**: reescrever um log para trocar o caminho falsificaria a prova e mudaria o sha256 dos artefatos já aceitos. Scripts e guia calculam o caminho a partir da própria localização, então nada em código depende do nome.
 
-- Nome antigo: `/home/cadu/work/alura/5861-cnpj-intel`
-- Nome novo: `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`
+- Nome antigo: `<repo-antigo>`
+- Nome novo: `<repo>`
 - Cluster kind: apagado antes do `mv` e recriado depois; nome `cnpj-intel-5861` inalterado.
 - Kubeconfig: `.local/kind/kubeconfig` dentro do novo caminho.
 - Decisão e consequências: [decisoes.md](decisoes.md), seção "Renomeação do repositório".
@@ -14,7 +16,7 @@ As saídas coladas nesses arquivos são literais do momento da captura e **não 
 
 ```text
 $ pwd
-/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes
+<repo>
 $ kind get clusters
 cnpj-intel-5861
 $ kubectl config view --minify -o jsonpath='{.clusters[0].name}'   # kubeconfig do repo

@@ -1,9 +1,11 @@
 # Etapa 2 — fundamentos no kind
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 **VERIFICADO** — namespace e recursos locais; o valor do Secret não foi consultado nem impresso.
 
 ```text
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get nodes -o wide
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get nodes -o wide
 NAME                            STATUS   ROLES           AGE   VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION             CONTAINER-RUNTIME
 cnpj-intel-5861-control-plane   Ready    control-plane   26s   v1.37.0   172.22.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
 cnpj-intel-5861-worker          Ready    <none>          12s   v1.37.0   172.22.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.3.6-zen1-2-zen (amd64)   containerd://2.3.4
@@ -21,15 +23,15 @@ cronjob.batch/fundamentals-cronjob created
 Fundamentals applied to kind-cnpj-intel-5861; generated secret remains local and private.
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel wait --for=condition=Complete job/fundamentals-job --timeout=100s
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel wait --for=condition=Complete job/fundamentals-job --timeout=100s
 job.batch/fundamentals-job condition met
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel wait --for=jsonpath=\{.status.phase\}=Failed pod/fundamentals-oom --timeout=100s
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel wait --for=jsonpath=\{.status.phase\}=Failed pod/fundamentals-oom --timeout=100s
 pod/fundamentals-oom condition met
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get all
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get all
 NAME                         READY   STATUS      RESTARTS   AGE
 pod/fundamentals-job-j4gvg   0/1     Completed   0          10s
 pod/fundamentals-normal      1/1     Running     0          10s
@@ -42,16 +44,16 @@ NAME                         STATUS     COMPLETIONS   DURATION   AGE
 job.batch/fundamentals-job   Complete   1/1           10s        10s
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel logs job/fundamentals-job
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel logs job/fundamentals-job
 job-complete
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get cronjob fundamentals-cronjob
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get cronjob fundamentals-cronjob
 NAME                   SCHEDULE       TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE   AGE
 fundamentals-cronjob   */15 * * * *   <none>     False     0        <none>          11s
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get configmap\,resourcequota\,limitrange
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get configmap\,resourcequota\,limitrange
 NAME                           DATA   AGE
 configmap/cnpj-intel-runtime   1      11s
 configmap/kube-root-ca.crt     1      11s
@@ -63,11 +65,11 @@ NAME                             CREATED AT
 limitrange/cnpj-intel-defaults   2026-12-03T00:49:05Z
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get secret fundamentals-secret -o name
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel get secret fundamentals-secret -o name
 secret/fundamentals-secret
 exit=0
 
-$ kubectl --kubeconfig /home/cadu/work/alura/5861-cnpj-intel/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel describe pod fundamentals-oom
+$ kubectl --kubeconfig <repo-antigo>/.local/kind/kubeconfig --context kind-cnpj-intel-5861 -n cnpj-intel describe pod fundamentals-oom
 Name:             fundamentals-oom
 Namespace:        cnpj-intel
 Priority:         0

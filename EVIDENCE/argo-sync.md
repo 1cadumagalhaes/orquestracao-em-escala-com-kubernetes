@@ -1,5 +1,7 @@
 # Argo CD — sync real da Application `argo-demo`
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 **VERIFICADO em 2026-12-03, 14:52 UTC**, no kind `kind-cnpj-intel-5861`, Argo CD `quay.io/argoproj/argocd:v3.6.4`. Resultado final: `Synced Healthy bbe4103fc60b4ce1bdac236d993a92563f50879a`.
 
 O estado anterior era real e reprodutível: `SYNC Unknown`, com `ComparisonError … failed to list refs: repository not found`. A causa não era o manifesto: o `hostPath` do `repo-server` apontava para um diretório que já não existia. O bare em `/opt/course/dag-origin/repo.git` foi recriado às 10:03 UTC (mtime do diretório), depois que o pod do `repo-server` já estava montado — o bind mount ficou preso ao inode antigo, então dentro do pod o caminho aparecia **vazio** enquanto no nó o repositório estava íntegro.
@@ -122,7 +124,7 @@ Os SHAs e as saídas literais de cada passo estão na seção 7, preenchida depo
 ```text
 $ bash scripts/airflow-git-bundle-up.sh
 Refreshing local bare mirror (was bbe4103fc60b4ce1bdac236d993a92563f50879a, expected 9c0783310d896e53e088202eead2fc04f4bf7c05).
-Cloning into bare repository '/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes/.local/dag-origin/repo.git.tmp.4136145'...
+Cloning into bare repository '<repo>/.local/dag-origin/repo.git.tmp.4136145'...
 Refreshing origin on cnpj-intel-5861-control-plane from 9c0783310d896e53e088202eead2fc04f4bf7c05.
 Refreshing origin on cnpj-intel-5861-worker from 9c0783310d896e53e088202eead2fc04f4bf7c05.
 Seeded committed GitDagBundle origin 9c0783310d896e53e088202eead2fc04f4bf7c05 on both kind nodes.

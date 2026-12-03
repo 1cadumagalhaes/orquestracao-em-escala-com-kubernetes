@@ -1,5 +1,7 @@
 # Decisões do laboratório (CNPJ Intel)
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ## 03/12/2026, 02:34 — Airflow 3.4.0, por decisão de Cadu
 
 Alvo único `linux/amd64`. O chart oficial `apache-airflow/airflow` **1.22.0** declara `appVersion: 3.2.2` e não embarca 3.4.0. **Combinação não suportada oficialmente, testada por nós no kind:** lint/render com `airflowVersion` explícito, cold boot, migração, GitDagBundle e DAG CNPJ do recorte real. A migração e o Job de usuário precisaram de dois reinícios iniciais, mas completaram; ver [airflow-3.4.0.md](airflow-3.4.0.md). Fixar `airflowVersion: "3.4.0"` para as ramificações do chart, `defaultAirflowRepository: apache/airflow`, `defaultAirflowTag: "3.4.0"`; limpar `defaultAirflowDigest` e `images.airflow.digest` para não herdar o digest 3.1.8. Pin do Dockerfile de dependências: digest oficial amd64 `sha256:6a4c781c1cc722250139fa804ccbec0b898d66e9070d432f9ae22dacae6d94d4`. Imagem própria por `kind load docker-image`, sem registry, com `Never`.
@@ -170,8 +172,8 @@ Digest:    sha256:740da888bf8367e75e6db8c8cd62c4d7b4e6744cdf0e9b53bf4467458f8dad
 
 ## Renomeação do repositório — 2026-12-03 00:42 BRT
 
-- **Nome antigo:** `/home/cadu/work/alura/5861-cnpj-intel` (provisório, com o código do curso)
-- **Nome novo:** `/home/cadu/work/alura/orquestracao-em-escala-com-kubernetes`
+- **Nome antigo:** `<repo-antigo>` (provisório, com o código do curso)
+- **Nome novo:** `<repo>`
 - **Motivo:** o diretório passa a usar o nome da classe, sem o número da disciplina.
 - **Consequência:** o cluster kind foi apagado antes do `mv` e recriado depois, porque os nós guardam `extraMounts` com caminho absoluto para `dags/`. O `KUBECONFIG` continua em `.local/kind/kubeconfig`, agora dentro do novo caminho. O `.git` foi movido junto; não há remote, push ou tag.
-- **Registro histórico:** os caminhos `/home/cadu/work/alura/5861-cnpj-intel` que aparecem dentro de `EVIDENCE/` são saídas literais de antes da renomeação e foram preservados; ver [RENOMEACAO.md](RENOMEACAO.md).
+- **Registro histórico:** os caminhos `<repo-antigo>` que aparecem dentro de `EVIDENCE/` são saídas literais de antes da renomeação e foram preservados; ver [RENOMEACAO.md](RENOMEACAO.md).

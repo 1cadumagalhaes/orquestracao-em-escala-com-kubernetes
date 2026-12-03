@@ -1,5 +1,7 @@
 # Airflow CNPJ no kind (linux/amd64)
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ## Acesso ao Airflow existente — VERIFICADO
 
 ```text
@@ -142,12 +144,12 @@ O modo `demo` existe no DAG como contrato de execução (um ZIP de cada entidade
 A decisão mais recente substitui o bundle local com arquivos soltos. O smoke histórico acima não prova Git. Nesta etapa não houve Helm upgrade, build, commit nem push.
 
 ```text
-/home/cadu/work/alura/5861-cnpj-intel
+<repo-antigo>
 2026-12-03T02:26:40Z
 $ git rev-parse --verify HEAD
 fatal: Needed a single revision
 exit=128
-$ git ls-remote --exit-code file:///home/cadu/work/alura/5861-cnpj-intel/.git HEAD refs/heads/master refs/heads/main
+$ git ls-remote --exit-code file://<repo-antigo>/.git HEAD refs/heads/master refs/heads/main
 exit=2
 ```
 
@@ -294,8 +296,8 @@ Empresas0.zip
 Estabelecimentos0.zip
 Municipios.zip
 Naturezas.zip
-$ systemd-run --user --unit=alura-5861-cnpj34-image-v2 --remain-after-exit ... /usr/bin/bash scripts/airflow-cnpj-up.sh
-$ systemctl --user show alura-5861-cnpj34-image-v2 -p Result -p ExecMainStatus
+$ systemd-run --user --unit=cnpj34-image-v2 --remain-after-exit ... /usr/bin/bash scripts/airflow-cnpj-up.sh
+$ systemctl --user show cnpj34-image-v2 -p Result -p ExecMainStatus
 Result=success
 ExecMainStatus=0
 $ docker image inspect cnpj-intel-airflow:3.4.0 --format '{{.Os}}/{{.Architecture}} {{.Id}}'

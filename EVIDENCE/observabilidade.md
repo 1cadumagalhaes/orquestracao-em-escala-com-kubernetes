@@ -1,5 +1,7 @@
 # Blocos 5–6 — Prometheus e Grafana
 
+> Nota: caminhos absolutos da máquina foram abreviados como `<repo>`/`<repo-antigo>`/`~`, e nomes de unidade do systemd perderam o prefixo do curso; o conteúdo das saídas foi preservado.
+
 ## Escopo acordado (decisão de Cadu)
 
 A entrega usa o namespace `monitoring` no kind local. O smoke antigo abaixo prova apenas acesso aos serviços: `up=1` não comprova a instrumentação do pipeline. Argo CD e Argo Workflows continuam com manifesto e prova curta, em [`argo.md`](argo.md).
@@ -92,7 +94,7 @@ $ GET /api/v1/alerts (firing rule)
 {"labels": {"alertname": "CnpjDemoVolumeAcimaDoLimiar", "instance": "cnpj-intel-5861-statsd.airflow.svc:9102", "job": "airflow-statsd", "severity": "warning"}, "annotations": {"description": "Exercise threshold (300), not a production threshold.", "summary": "CNPJ demo volume above exercise threshold"}, "state": "firing", "activeAt": "2026-12-03T03:07:23.507323907Z", "value": "3.84e+02"}
 $ tail -1 .local/alerts/alertas.log
 2026-12-03T00:08:39-03:00 CnpjDemoVolumeAcimaDoLimiar firing value=384 threshold=300 (exercise threshold, not production)
-$ systemctl --user show alura-5861-monitor-smoke34 -p Result -p ExecMainStatus
+$ systemctl --user show monitor-smoke34 -p Result -p ExecMainStatus
 Result=success
 ExecMainStatus=0
 ```
@@ -122,7 +124,7 @@ Estabelecimentos no mart
   ],
   "title": "CNPJ demo - Dashboards - Grafana"
 }
-✓ Screenshot saved to /home/cadu/work/alura/5861-cnpj-intel/EVIDENCE/grafana-cnpj-384.png
+✓ Screenshot saved to <repo-antigo>/EVIDENCE/grafana-cnpj-384.png
 EVIDENCE/grafana-cnpj-384.png: PNG image data, 1280 x 800, 8-bit/color RGB, non-interlaced
 
 ```
