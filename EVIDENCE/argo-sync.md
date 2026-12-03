@@ -203,3 +203,41 @@ O bundle do Airflow não precisou de restart manual: `airflow-git-bundle-up.sh` 
 **Por que o guia não fixa SHA:** nenhum commit contém o próprio hash — gravar o literal do `REVISION` dentro do guia cria um commit novo, que muda o `HEAD` e desalinha o `REVISION` outra vez. Por isso o guia mostra a igualdade (`REVISION` = `git rev-parse HEAD`) e o literal medido mora aqui.
 
 **Estado final depois desta rodada:** `REVISION` = `HEAD` = o commit que contém este arquivo. O último literal que este arquivo consegue gravar é `c206a56e7874d3020c573eadfb96ce2475361395`, o do ciclo anterior; a leitura do ciclo novo é o próprio `git rev-parse HEAD` do checkout.
+
+## 11. Ciclo em `main` — 2026-12-03, 18:18–18:21 UTC
+
+Decisão do Cadu: o bare do curso, o `GitDagBundle` do Airflow e a `Application` passam a usar `main`, para bater com o repositório do GitHub. `master` deixa de existir no bare.
+
+```text
+$ git --git-dir=.local/dag-origin/repo.git branch -a
+* main
+$ git --git-dir=.local/dag-origin/repo.git symbolic-ref HEAD
+refs/heads/main
+$ git --git-dir=.local/dag-origin/repo.git rev-parse main
+56725f146306ac7a9e94fe6b952731cdbbd531f7
+
+$ bash scripts/airflow-git-bundle-up.sh
+Refreshing local bare mirror (was 8be43fc560014ab93f6a62859d5a26437743e986, expected 56725f146306ac7a9e94fe6b952731cdbbd531f7).
+Cloning into bare repository '.../repo.git.tmp.382478'...
+Refreshing origin on cnpj-intel-5861-control-plane from 56725f146306ac7a9e94fe6b952731cdbbd531f7.
+Refreshing origin on cnpj-intel-5861-worker from 56725f146306ac7a9e94fe6b952731cdbbd531f7.
+Seeded committed GitDagBundle origin 56725f146306ac7a9e94fe6b952731cdbbd531f7 on both kind nodes.
+Release "cnpj-intel-5861" has been upgraded. Happy Helming!
+STATUS: deployed
+REVISION: 15
+Airflow ready: http://127.0.0.1:18080 (NodePort 30080).
+exit=0
+
+$ airflow dags list (api-server)
+cnpj_market      | .../dags/cnpj_market.py      | airflow | False | cnpj-git | 56725f146306ac7a9e94fe6b952731cdbbd531f7
+
+$ kubectl -n argocd get application argo-demo -o jsonpath='{.spec.source.targetRevision} {.status.sync.status} {.status.health.status} {.status.sync.revision}'
+main Synced Healthy 56725f146306ac7a9e94fe6b952731cdbbd531f7
+
+$ airflow dags list-runs cnpj_market -o table (linha do run)
+cnpj_market | manual__2026-12-03T18:20:19.641015+00:00 | success | 18:20:19 | | 2026-12-03T18:20:20 | 2026-12-03T18:21:18
+```
+
+O run fez 8 pods, todos `Succeeded` (`source_archives`, cinco `build_silver`, `build_gold`, `build_mart`).
+
+**Nota de execução:** `git --git-dir=.local/dag-origin/repo.git branch -m master main` falhou com `fatal: a branch named 'main' already exists` — o bare já tinha `main`; o `airflow-git-bundle-up.sh` recomputou o bare a partir do `HEAD` e deixou só `main`, apontando para o commit pedido.
