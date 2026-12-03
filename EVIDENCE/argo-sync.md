@@ -100,3 +100,17 @@ bbe4103 Fix the airflow pod count and the demo run duration in the guide
 - Nada de repo remoto: `file:///opt/course/dag-origin/repo.git`, sem credencial e sem rede externa.
 - Argo CD não sincroniza a partir do diretório de trabalho: o conteúdo sincronizado é o do bare no nó.
 - O Workflow de `argo-smoke.sh` é outra prova (`argo.md`); este arquivo cobre só a `Application`.
+
+## 6. Realinhamento ao HEAD (03/12, decisão do Cadu)
+
+Objetivo: a tela fechar com `REVISION` igual ao `HEAD` do repositório do curso, e a DAG revalidada depois do restart do repo-server. Ordem executada:
+
+1. commit deste registro e do guia — o `HEAD` passa a ser o commit novo;
+2. `bash scripts/airflow-git-bundle-up.sh` — recomputa o bare local a partir do `HEAD`, copia para os dois nós e roda `scripts/airflow-up.sh`;
+3. `kubectl -n argocd rollout restart deploy/argocd-repo-server` — o bare é recriado com outro inode, e sem o restart o `hostPath` continua preso ao diretório antigo (o `repository not found` da seção 1);
+4. `kubectl -n argocd annotate application argo-demo argocd.argoproj.io/refresh=normal --overwrite`;
+5. leitura de `SYNC`, `HEALTH`, `REVISION` e `PHASE` da `Application`;
+6. `airflow dags trigger cnpj_market` em modo demo, espera do run `success` e leitura de `Returned value` de gold e mart;
+7. commit final do registro — o `HEAD` muda de novo, então os passos 2 a 4 são repetidos uma última vez, sem novo commit.
+
+Os SHAs e as saídas literais de cada passo estão na seção 7, preenchida depois da execução.
