@@ -559,7 +559,7 @@ airflow-statsd http://cnpj-intel-5861-statsd.airflow.svc:9102/metrics up
 
 Na tela: Prometheus e Grafana `Running`; no dashboard `http://127.0.0.1:13000/d/cnpj-demo/cnpj-demo`, **384** estabelecimentos no mart de `2026-11`. Use `admin` e a senha gerada em `.local/observability/grafana-admin-password`; não mostre o arquivo na gravação. Se `13000:3000` falhar, encaminhe para **80**, porta do Service. Se o painel estiver vazio, confirme que o mart do DAG existe e que `/api/v1/query` retorna `cnpj_pipeline_mart_estabelecimentos`; `up=1` não prova o resultado. [Frame e saídas](EVIDENCE/observabilidade.md).
 
-**Aula 5.2:** no mesmo smoke, a regra `cnpj_pipeline_mart_estabelecimentos > 300` dispara. Mostre `tail -1 .local/alerts/alertas.log` com `firing value=384 threshold=300`. O limiar é didático; não há destino de e-mail ou Slack.
+**Aula 5.2:** no mesmo smoke, a regra `cnpj_pipeline_mart_estabelecimentos > 300` dispara. Mostre `tail -1 .local/alerts/alertas.log` com `firing value=384 threshold=300`. O limiar é didático; não há destino de e-mail ou Slack. `on_failure_callback` não entra na gravação — nada de task vermelha de propósito nem prova de falha no kind, e o corte é dito em voz alta em vídeo (decisão de 03/12).
 
 ## Aula 6 — Argo CD e Argo Workflows: manifesto aplicado + prova curta
 
