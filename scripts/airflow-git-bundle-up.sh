@@ -25,9 +25,14 @@ for node in "$CLUSTER-control-plane" "$CLUSTER-worker"; do
 done
 mkdir -p "$(dirname "$ORIGIN")"
 if [[ -e "$ORIGIN" ]]; then
-  [[ -d "$ORIGIN" && "$(git --git-dir="$ORIGIN" rev-parse --verify 'refs/heads/master^{commit}')" == "$SHA" ]] || {
-    echo "existing local bare mirror differs; refusing to overwrite: $ORIGIN" >&2; exit 2;
-  }
+  current="$(git --git-dir="$ORIGIN" rev-parse --verify 'refs/heads/master^{commit}' 2>/dev/null || true)"
+  if [[ ! -d "$ORIGIN" || "$current" != "$SHA" ]]; then
+    # Derived cache: a newer commit must not wedge the two-command path.
+    printf 'Refreshing local bare mirror (was %s, expected %s).\n' "${current:-absent}" "$SHA"
+    rm -rf "$ORIGIN"
+  fi
+fi
+if [[ -e "$ORIGIN" ]]; then
   git --git-dir="$ORIGIN" config --remove-section remote.origin 2>/dev/null || true
   git --git-dir="$ORIGIN" pack-refs --all --prune
 else
@@ -44,9 +49,15 @@ fi
 for node in "$CLUSTER-control-plane" "$CLUSTER-worker"; do
   docker exec "$node" mkdir -p /opt/course/dag-origin
   if docker exec "$node" test -e /opt/course/dag-origin/repo.git; then
-    [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/HEAD | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/HEAD" | cut -d' ' -f1)" ]] || { echo "$node has different existing origin; refusing overwrite" >&2; exit 2; }
-    [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/packed-refs | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/packed-refs" | cut -d' ' -f1)" ]] || { echo "$node has different packed refs; refusing overwrite" >&2; exit 2; }
-  else
+    same=1
+    [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/HEAD | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/HEAD" | cut -d' ' -f1)" ]] || same=0
+    [[ "$(docker exec "$node" sha256sum /opt/course/dag-origin/repo.git/packed-refs | cut -d' ' -f1)" == "$(sha256sum "$ORIGIN/packed-refs" | cut -d' ' -f1)" ]] || same=0
+    if [[ "$same" == 0 ]]; then
+      printf 'Refreshing origin on %s from %s.\n' "$node" "$SHA"
+      docker exec "$node" rm -rf /opt/course/dag-origin/repo.git
+    fi
+  fi
+  if ! docker exec "$node" test -e /opt/course/dag-origin/repo.git; then
     docker cp "$ORIGIN" "$node:/opt/course/dag-origin/repo.git"
   fi
   docker exec "$node" chown -R 50000:0 /opt/course/dag-origin/repo.git
