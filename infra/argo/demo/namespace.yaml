@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argo-demo
+  labels:
+    app.kubernetes.io/part-of: cnpj-intel-5861
+    app.kubernetes.io/managed-by: argocd
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argo-demo-proof
+  namespace: argo-demo
+data:
+  created-by: argocd-application
+  source: infra/argo/demo
