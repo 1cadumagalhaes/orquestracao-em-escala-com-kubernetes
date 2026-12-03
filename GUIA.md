@@ -282,7 +282,7 @@ docker exec "$node" chown -R 50000:0 /opt/course/cnpj-data/demo
 bash scripts/airflow-cnpj-up.sh
 ```
 
-**Na tela:** build `linux/amd64` com `uv export --locked`, `kind load docker-image cnpj-intel-airflow:3.4.0`, `REVISION` nova do release e `CNPJ DAG ready`. **Erro provável:** `ErrImageNeverPull` = tag ausente no nó; repita o `kind load` e confira `imagePullPolicy: Never`. `/cnpj-data` inexistente no pod = hostPath não criado no worker; os três primeiros comandos são obrigatórios.
+**Na tela:** build `linux/amd64` com `uv export --locked` → `kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861` → upgrade do chart com `imagePullPolicy: Never` → o pod de task sobe com a imagem local (`Image: cnpj-intel-airflow:3.4.0`). A ordem é essa e funciona de primeira; nenhum passo da tela depende de erro aparecer. `/cnpj-data` no hostPath do worker é pré-requisito — os três primeiros comandos do bloco acima são obrigatórios.
 
 *Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
 
@@ -366,41 +366,9 @@ linux/amd64 size=3276792325
 
 O fim do `docker build` **NÃO CAPTURADO — corte dito no vídeo**: a saída do build não foi colada; o tamanho acima é a medição feita depois, no host. A linha `Image:` do `describe` de um pod de task também **NÃO CAPTURADO — corte dito no vídeo** (o registro guarda a coluna `IMAGE`/`POLICY` acima, não o `describe`).
 
-O erro da 3.3, na tela, e como sai:
+**Erro provável (não aparece na gravação):** imagem não carregada no nó → o `describe pod` mostra `Warning ErrImageNeverPull` e `Reason: ErrImageNeverPull`, com `Container image "cnpj-intel-airflow:0.0.0-probe" is not present with pull policy of Never`. Conserto: `kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861` e `kubectl -n airflow rollout restart deploy/cnpj-intel-5861-scheduler`. Com `Never`, o kubelet diz `ErrImageNeverPull`, nunca `ImagePullBackOff`; a reprodução foi feita fora da tela, num namespace descartável (`errprobe`) com tag inexistente.
 
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl -n errprobe describe pod pull-probe   (seção Containers)
-Containers:
-  pull-probe:
-    Container ID:  
-    Image:         cnpj-intel-airflow:0.0.0-probe
-    Image ID:      
-    Port:          <none>
-    Host Port:     <none>
-    Command:
-      sleep
-      30
-    State:          Waiting
-      Reason:       ErrImageNeverPull
-    Ready:          False
-    Restart Count:  0
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl -n errprobe describe pod pull-probe   (Events)
-Events:
-  Type     Reason             Age              From               Message
-  ----     ------             ----             ----               -------
-  Normal   Scheduled          2s               default-scheduler  Successfully assigned errprobe/pull-probe to cnpj-intel-5861-worker
-  Warning  ErrImageNeverPull  2s (x2 over 2s)  kubelet            spec.containers{pull-probe}: Container image "cnpj-intel-airflow:0.0.0-probe" is not present with pull policy of Never
-  Warning  Failed             2s (x2 over 2s)  kubelet            spec.containers{pull-probe}: Error: ErrImageNeverPull
-```
-
-O erro foi reproduzido com uma tag que não existe (`cnpj-intel-airflow:0.0.0-probe`) num namespace descartável (`errprobe`), porque a `3.4.0` já está nos dois nós; com `imagePullPolicy: Never` o kubelet diz `ErrImageNeverPull`, nunca `ImagePullBackOff`.
+**Decisão (03/12, Cadu):** a 3.3 grava sem o erro na tela; o `ErrImageNeverPull` fica só como erro provável.
 
 ## Aula 3.4 — a DAG mapeada, um pod por task
 
