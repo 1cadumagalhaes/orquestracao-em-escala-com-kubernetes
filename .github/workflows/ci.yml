@@ -29,9 +29,6 @@ jobs:
           uv python install 3.13
           uv sync --locked --all-groups
 
-      - name: Run quality gate
-        run: make check
-
       - name: Install dbt Fusion 2.0.0-preview.175 & parse project
         env:
           WAREHOUSE_PG_HOST: localhost
@@ -41,9 +38,12 @@ jobs:
           WAREHOUSE_PG_DB: warehouse
         run: |
           curl -fsSL https://public.cdn.getdbt.com/fs/install/install.sh | bash -s -- --update --version 2.0.0-preview.175
-          export PATH="$HOME/.local/bin:$PATH"
-          dbt --version | grep -q 'dbt-fusion 2.0.0-preview.175'
-          dbt parse --project-dir dbt --profiles-dir dbt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/dbt" --version | grep -q 'dbt-fusion 2.0.0-preview.175'
+          "$HOME/.local/bin/dbt" parse --project-dir dbt --profiles-dir dbt
+
+      - name: Run quality gate
+        run: make check
 
   k8s-manifests:
     name: Helm template & kubeconform

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,12 +17,20 @@ from cnpj_intel.sources import DEMO_ARCHIVES
 
 runner = CliRunner()
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_HELP_ENV = {"COLUMNS": "140", "NO_COLOR": "1"}
+
+
+def _plain(text: str) -> str:
+    return _ANSI_RE.sub("", text)
+
 
 def test_cnpj_intel_help() -> None:
-    result = runner.invoke(intel_cli.app, ["--help"])
+    result = runner.invoke(intel_cli.app, ["--help"], env=_HELP_ENV)
     assert result.exit_code == 0
+    plain = _plain(result.stdout)
     for cmd in ("seed-demo", "discover", "load", "status"):
-        assert cmd in result.stdout
+        assert cmd in plain
 
 
 def test_cnpj_intel_seed_demo_and_discover(tmp_path: Path) -> None:
@@ -52,8 +61,9 @@ def test_cnpj_intel_discover_rejects_invalid_month(tmp_path: Path) -> None:
 
 
 def test_cnpj_lab_help() -> None:
-    result = runner.invoke(lab_cli.app, ["--help"])
+    result = runner.invoke(lab_cli.app, ["--help"], env=_HELP_ENV)
     assert result.exit_code == 0
+    plain = _plain(result.stdout)
     for cmd in (
         "preflight",
         "up",
@@ -64,14 +74,15 @@ def test_cnpj_lab_help() -> None:
         "backfill",
         "status",
     ):
-        assert cmd in result.stdout
+        assert cmd in plain
 
 
 def test_cnpj_lab_backfill_help_and_dry_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    help_res = runner.invoke(lab_cli.app, ["backfill", "--help"], env={"COLUMNS": "140"})
+    help_res = runner.invoke(lab_cli.app, ["backfill", "--help"], env=_HELP_ENV)
     assert help_res.exit_code == 0
+    plain_help = _plain(help_res.stdout)
     for opt in (
         "--dag-id",
         "--from-date",
@@ -83,7 +94,7 @@ def test_cnpj_lab_backfill_help_and_dry_run(
         "--dry-run",
         "--wait",
     ):
-        assert opt in help_res.stdout
+        assert opt in plain_help
 
     fake_paths = LabPaths.from_root(tmp_path)
     monkeypatch.setattr(lab_cli.LabPaths, "from_root", lambda _root=None: fake_paths)
