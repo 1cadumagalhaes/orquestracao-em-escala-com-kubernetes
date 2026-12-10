@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -208,6 +209,11 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
     cnpj_dash = _load_dashboard(cnpj_cm, "cnpj-demo.json")
     assert cnpj_dash["uid"] == "cnpj-demo"
     assert len(cnpj_dash["panels"]) == 3
+    for panel in cnpj_dash["panels"]:
+        assert panel["datasource"] == {"type": "prometheus", "uid": "prometheus"}
+        assert panel["targets"], f"panel {panel['title']} has no targets"
+        for target in panel["targets"]:
+            assert target["expr"].strip()
 
     dash_docs = _load_docs(DASHBOARDS_YAML)
     airflow_cm = _find(dash_docs, kind="ConfigMap", name="airflow-health-dashboard")
@@ -221,35 +227,69 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
 
     airflow_dash = _load_dashboard(airflow_cm, "airflow-health.json")
     assert airflow_dash["uid"] == "airflow-health"
-    assert airflow_dash["schemaVersion"] == 39
-    assert len(airflow_dash["panels"]) >= 10
-    assert len(airflow_dash["panels"]) == 12
 
     k8s_dash = _load_dashboard(k8s_cm, "kubernetes-health.json")
     assert k8s_dash["uid"] == "kubernetes-health"
-    assert k8s_dash["schemaVersion"] == 39
-    assert len(k8s_dash["panels"]) >= 10
-    assert len(k8s_dash["panels"]) == 12
 
-    templating = k8s_dash["templating"]["list"]
-    ns_vars = [v for v in templating if v.get("name") == "namespace"]
+    expected_datasource = {"type": "prometheus", "uid": "${datasource}"}
+
+    for dash in (airflow_dash, k8s_dash):
+        assert dash["schemaVersion"] == 39
+        assert dash["graphTooltip"] == 1
+        assert dash["editable"] is False
+        assert dash["refresh"] == "30s"
+        assert dash["time"] == {"from": "now-30m", "to": "now"}
+
+        templating = dash["templating"]["list"]
+        ds_vars = [v for v in templating if v.get("name") == "datasource"]
+        assert len(ds_vars) == 1
+        assert ds_vars[0]["type"] == "datasource"
+        assert ds_vars[0]["query"] == "prometheus"
+
+        link_urls = {link["url"] for link in dash["links"]}
+        assert "/d/cnpj-demo" in link_urls
+        assert "/d/airflow-health" in link_urls
+        assert "/d/kubernetes-health" in link_urls
+        assert any(url.endswith("GUIA.md#observabilidade") for url in link_urls)
+
+        rows = [p for p in dash["panels"] if p.get("type") == "row"]
+        data_panels = [p for p in dash["panels"] if p.get("type") != "row"]
+        assert len(rows) >= 4
+        assert all("collapsed" in r for r in rows)
+        assert len(data_panels) >= 11
+        assert any(p["type"] == "bargauge" for p in data_panels)
+
+        for panel in data_panels:
+            assert panel["datasource"] == expected_datasource
+            assert panel["targets"], f"panel {panel['title']} has no targets"
+            if panel["type"] == "timeseries":
+                assert panel["fieldConfig"]["defaults"]["custom"]["spanNulls"] is False
+            if panel["type"] == "stat":
+                assert panel["fieldConfig"]["defaults"]["noValue"] == "—"
+                assert panel["options"]["textMode"] == "value"
+            for target in panel["targets"]:
+                assert target["datasource"] == expected_datasource
+                expr = target["expr"].strip()
+                assert expr
+                assert "or vector(0)" not in expr
+                assert not re.search(r"rate\([^)]*\[\d+[smhd]\]\)", expr), expr
+                if "rate(" in expr:
+                    assert "[$__rate_interval]" in expr
+
+    k8s_templating = k8s_dash["templating"]["list"]
+    ns_vars = [v for v in k8s_templating if v.get("name") == "namespace"]
     assert len(ns_vars) == 1
     ns_var = ns_vars[0]
     assert ns_var["type"] == "query"
-    assert ns_var["datasource"] == {"type": "prometheus", "uid": "prometheus"}
+    assert ns_var["datasource"] == expected_datasource
     assert ns_var["query"]["query"] == "label_values(kube_pod_info, namespace)"
     assert ns_var["multi"] is True
     assert ns_var["includeAll"] is True
     assert ns_var["allValue"] == ".*"
 
-    for dash in (cnpj_dash, airflow_dash, k8s_dash):
-        for panel in dash["panels"]:
-            assert panel["datasource"] == {"type": "prometheus", "uid": "prometheus"}
-            assert panel["targets"], f"panel {panel['title']} has no targets"
-            for target in panel["targets"]:
-                assert target["expr"].strip()
-
-    k8s_exprs = [target["expr"] for panel in k8s_dash["panels"] for target in panel["targets"]]
+    k8s_data_panels = [p for p in k8s_dash["panels"] if p.get("type") != "row"]
+    assert any(p["type"] == "table" for p in k8s_data_panels)
+    k8s_exprs = [target["expr"] for panel in k8s_data_panels for target in panel["targets"]]
     assert sum("$namespace" in expr for expr in k8s_exprs) >= 6
 
 
