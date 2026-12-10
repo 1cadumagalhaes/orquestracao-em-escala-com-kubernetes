@@ -1,4 +1,4 @@
-"""AST contract and real Airflow 3.4.0 DagBag tests for all DAGs under dags/."""
+"""AST contract and real Airflow 3.4.0 DagBag tests for DAGs under dags/ and dags_classic/."""
 
 from __future__ import annotations
 
@@ -15,36 +15,40 @@ from airflow.sdk.definitions.timetables.trigger import CronTriggerTimetable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DAGS_DIR = REPO_ROOT / "dags"
+DAGS_CLASSIC_DIR = REPO_ROOT / "dags_classic"
 EXPECTED_DAG_FILES = {
     "synthetic_smoke.py",
     "git_bundle_smoke.py",
     "cnpj_pipeline.py",
-    "cnpj_pipeline_classic.py",
     "cnpj_isolated_audit.py",
     "cnpj_mart_metrics.py",
-    "exemplo_basico_classic.py",
     "exemplo_basico_taskflow.py",
 }
 EXPECTED_DAG_IDS = {
     "synthetic_smoke",
     "git_bundle_smoke",
     "cnpj_pipeline",
-    "cnpj_pipeline_classic",
     "cnpj_isolated_audit",
     "cnpj_mart_metrics",
-    "exemplo_basico_classic",
     "exemplo_basico_taskflow",
 }
 # Authoring-style comparison DAGs: classic `with DAG(...)` instead of `@dag`.
-CLASSIC_COMPARISON_DAG_FILES = {"cnpj_pipeline_classic.py", "exemplo_basico_classic.py"}
+EXPECTED_CLASSIC_DAG_FILES = {
+    "cnpj_pipeline_classic.py",
+    "exemplo_basico_classic.py",
+}
+EXPECTED_CLASSIC_DAG_IDS = {
+    "cnpj_pipeline_classic",
+    "exemplo_basico_classic",
+}
 EXPECTED_MART_ASSET_URI = (
     "postgres://postgres.data.svc.cluster.local:5432/warehouse/marts/fct_mercado_cnpj"
 )
 DISALLOWED_TOP_LEVEL_IMPORTS = {"duckdb", "psycopg", "httpx", "requests"}
 
 
-def _dag_files() -> list[Path]:
-    return sorted(p for p in DAGS_DIR.glob("*.py") if p.name != "__init__.py")
+def _dag_files(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.glob("*.py") if p.name != "__init__.py")
 
 
 def _top_level_import_roots(tree: ast.Module) -> set[str]:
@@ -119,18 +123,22 @@ def _has_top_level_io_calls(tree: ast.Module) -> bool:
 
 
 def test_dags_directory_matches_expected_set() -> None:
-    actual = {p.name for p in _dag_files()}
-    assert actual == EXPECTED_DAG_FILES
+    assert {p.name for p in _dag_files(DAGS_DIR)} == EXPECTED_DAG_FILES
+    assert {p.name for p in _dag_files(DAGS_CLASSIC_DIR)} == EXPECTED_CLASSIC_DAG_FILES
 
 
-@pytest.mark.parametrize("dag_file", _dag_files(), ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "dag_file",
+    _dag_files(DAGS_DIR) + _dag_files(DAGS_CLASSIC_DIR),
+    ids=lambda p: f"{p.parent.name}/{p.name}",
+)
 def test_dag_ast_contract(dag_file: Path) -> None:
     source = dag_file.read_text(encoding="utf-8")
     assert "5861" not in source
     assert "/opt/course" not in source
 
     tree = ast.parse(source, filename=str(dag_file))
-    if dag_file.name in CLASSIC_COMPARISON_DAG_FILES:
+    if dag_file.parent == DAGS_CLASSIC_DIR:
         assert _has_with_dag_context(tree), f"{dag_file.name} must use `with DAG(...) as dag`"
         assert not _has_dag_decorator(tree), f"{dag_file.name} must not use the @dag decorator"
     else:
@@ -186,7 +194,11 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
     assert bag.import_errors == {}
     assert set(bag.dags.keys()) == EXPECTED_DAG_IDS
 
-    for dag_id, dag_obj in bag.dags.items():
+    classic_bag = DagBag(dag_folder=str(DAGS_CLASSIC_DIR))
+    assert classic_bag.import_errors == {}
+    assert set(classic_bag.dags.keys()) == EXPECTED_CLASSIC_DAG_IDS
+
+    for dag_id, dag_obj in {**bag.dags, **classic_bag.dags}.items():
         assert dag_obj.catchup is False, f"{dag_id} must set catchup=False"
         assert dag_obj.start_date is not None, f"{dag_id} must have start_date"
         assert dag_obj.start_date.tzinfo is not None, f"{dag_id} start_date must be tz-aware"
@@ -222,7 +234,7 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
     outlet_uris = [getattr(outlet, "uri", None) for outlet in publish_task.outlets]
     assert EXPECTED_MART_ASSET_URI in outlet_uris
 
-    classic_pipeline_dag = bag.dags["cnpj_pipeline_classic"]
+    classic_pipeline_dag = classic_bag.dags["cnpj_pipeline_classic"]
     assert getattr(classic_pipeline_dag, "schedule", None) is None
     assert classic_pipeline_dag.catchup is False
     assert classic_pipeline_dag.is_paused_upon_creation is True
@@ -233,8 +245,10 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
 
     # Classic vs TaskFlow comparison DAGs must expose the very same 4 task IDs.
     comparison_task_ids = {"inicio", "gerar_lote", "processar_lote", "resumo"}
-    for comparison_dag_id in ("exemplo_basico_classic", "exemplo_basico_taskflow"):
-        comparison_dag = bag.dags[comparison_dag_id]
+    for comparison_dag in (
+        classic_bag.dags["exemplo_basico_classic"],
+        bag.dags["exemplo_basico_taskflow"],
+    ):
         assert getattr(comparison_dag, "schedule", None) is None
         assert comparison_dag.catchup is False
         assert comparison_dag.is_paused_upon_creation is True
