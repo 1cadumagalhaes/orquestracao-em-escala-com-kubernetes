@@ -1,113 +1,3 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: keda-signal-db-init
-  namespace: cnpj-intel
-data:
-  001-init.sql: |
-    CREATE TABLE IF NOT EXISTS validation_jobs (
-      id bigserial PRIMARY KEY,
-      archive_name text NOT NULL,
-      payload_bytes bigint NOT NULL CHECK (payload_bytes >= 0),
-      state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done')),
-      consumer_name text,
-      checksum text,
-      queued_at timestamptz NOT NULL DEFAULT now(),
-      started_at timestamptz,
-      finished_at timestamptz
-    );
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: keda-signal-db
-  namespace: cnpj-intel
-  labels:
-    app.kubernetes.io/name: keda-signal-db
-    app.kubernetes.io/part-of: cnpj-intel
-spec:
-  selector:
-    app.kubernetes.io/name: keda-signal-db
-  ports:
-    - name: postgres
-      port: 5432
-      targetPort: 5432
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: keda-signal-db
-  namespace: cnpj-intel
-  labels:
-    app.kubernetes.io/name: keda-signal-db
-    app.kubernetes.io/part-of: cnpj-intel
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: keda-signal-db
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: keda-signal-db
-        app.kubernetes.io/part-of: cnpj-intel
-    spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 70
-        runAsGroup: 70
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: postgres
-          image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
-          ports:
-            - name: postgres
-              containerPort: 5432
-          env:
-            - name: POSTGRES_DB
-              value: keda_signal
-            - name: POSTGRES_USER
-              value: scaler
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: keda-signal-db
-                  key: password
-          volumeMounts:
-            - name: init
-              mountPath: /docker-entrypoint-initdb.d
-              readOnly: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-          readinessProbe:
-            exec:
-              command: ["pg_isready", "-U", "scaler", "-d", "keda_signal"]
-            initialDelaySeconds: 2
-            periodSeconds: 3
-            timeoutSeconds: 2
-            failureThreshold: 20
-          livenessProbe:
-            exec:
-              command: ["pg_isready", "-U", "scaler", "-d", "keda_signal"]
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 2
-            failureThreshold: 3
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-      volumes:
-        - name: init
-          configMap:
-            name: keda-signal-db-init
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -116,8 +6,10 @@ metadata:
   labels:
     app.kubernetes.io/name: keda-signal-worker
     app.kubernetes.io/part-of: cnpj-intel
+    app.kubernetes.io/owner: cnpj-intel
 spec:
   replicas: 0
+  minReadySeconds: 5
   selector:
     matchLabels:
       app.kubernetes.io/name: keda-signal-worker
@@ -126,11 +18,13 @@ spec:
       labels:
         app.kubernetes.io/name: keda-signal-worker
         app.kubernetes.io/part-of: cnpj-intel
+        app.kubernetes.io/owner: cnpj-intel
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -138,15 +32,17 @@ spec:
           image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
           env:
             - name: PGHOST
-              value: keda-signal-db.cnpj-intel.svc.cluster.local
+              value: postgres.data.svc.cluster.local
+            - name: PGPORT
+              value: "5432"
             - name: PGDATABASE
-              value: keda_signal
+              value: keda_queue
             - name: PGUSER
-              value: scaler
+              value: keda
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: keda-signal-db
+                  name: keda-queue-db
                   key: password
             - name: POD_NAME
               valueFrom:
@@ -155,9 +51,10 @@ spec:
           command: ["sh", "-ec"]
           args:
             - |
-              # Match PostgreSQL initialization for the generated hex password file.
               PGPASSWORD="$(printf '%s' "$PGPASSWORD")"; export PGPASSWORD
+              touch /tmp/healthy
               while :; do
+                touch /tmp/healthy
                 job="$(psql -X -qAt -v ON_ERROR_STOP=1 -c "WITH candidate AS (SELECT id FROM validation_jobs WHERE state = 'queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE validation_jobs j SET state = 'running', consumer_name = '$POD_NAME', started_at = now() FROM candidate WHERE j.id = candidate.id RETURNING j.id || '|' || j.archive_name || '|' || j.payload_bytes")"
                 if [ -z "$job" ]; then sleep 2; continue; fi
                 IFS='|' read -r job_id archive_name payload_bytes <<EOF
@@ -165,7 +62,7 @@ spec:
               EOF
                 # Bounded deterministic metadata checksum, not validation of ZIP contents.
                 checksum="$(printf '%s:%s' "$archive_name" "$payload_bytes" | md5sum | cut -d ' ' -f 1)"
-                # Demo processing window is deliberate (32s) for visible 0→2→0 autoscaling.
+                # Demo processing window is deliberate (32s) for visible 0->2->0 autoscaling.
                 sleep 32
                 psql -X -q -v ON_ERROR_STOP=1 -v id="$job_id" -v checksum="$checksum" \
                   <<'SQL'
@@ -173,28 +70,50 @@ spec:
                 WHERE id=:'id' AND state='running';
               SQL
               done
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests:
               cpu: 25m
               memory: 32Mi
             limits:
-              cpu: 100m
               memory: 64Mi
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/healthy"]
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/healthy"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
 ---
 apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
   name: keda-signal-db-auth
   namespace: cnpj-intel
+  labels:
+    app.kubernetes.io/part-of: cnpj-intel
+    app.kubernetes.io/owner: cnpj-intel
 spec:
   secretTargetRef:
     - parameter: password
-      name: keda-signal-db
+      name: keda-queue-db
       key: password
 ---
 apiVersion: keda.sh/v1alpha1
@@ -202,6 +121,9 @@ kind: ScaledObject
 metadata:
   name: keda-signal-worker
   namespace: cnpj-intel
+  labels:
+    app.kubernetes.io/part-of: cnpj-intel
+    app.kubernetes.io/owner: cnpj-intel
 spec:
   scaleTargetRef:
     name: keda-signal-worker
@@ -225,10 +147,10 @@ spec:
   triggers:
     - type: postgresql
       metadata:
-        host: keda-signal-db.cnpj-intel.svc.cluster.local
+        host: postgres.data.svc.cluster.local
         port: "5432"
-        userName: scaler
-        dbName: keda_signal
+        userName: keda
+        dbName: keda_queue
         sslmode: disable
         query: "SELECT COUNT(*) FROM validation_jobs WHERE state IN ('queued', 'running')"
         targetQueryValue: "1"
