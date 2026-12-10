@@ -18,7 +18,9 @@ from cnpj_intel.sources import DEMO_ARCHIVES
 runner = CliRunner()
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-_HELP_ENV = {"COLUMNS": "140", "NO_COLOR": "1"}
+# TERM must not be "dumb": rich then locks the layout to 80 columns and elides
+# option names ("--reprocess-beha…"), breaking the substring assertions below.
+_HELP_ENV = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "xterm-256color"}
 
 
 def _plain(text: str) -> str:
