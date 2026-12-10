@@ -19,16 +19,24 @@ EXPECTED_DAG_FILES = {
     "synthetic_smoke.py",
     "git_bundle_smoke.py",
     "cnpj_pipeline.py",
+    "cnpj_pipeline_classic.py",
     "cnpj_isolated_audit.py",
     "cnpj_mart_metrics.py",
+    "exemplo_basico_classic.py",
+    "exemplo_basico_taskflow.py",
 }
 EXPECTED_DAG_IDS = {
     "synthetic_smoke",
     "git_bundle_smoke",
     "cnpj_pipeline",
+    "cnpj_pipeline_classic",
     "cnpj_isolated_audit",
     "cnpj_mart_metrics",
+    "exemplo_basico_classic",
+    "exemplo_basico_taskflow",
 }
+# Authoring-style comparison DAGs: classic `with DAG(...)` instead of `@dag`.
+CLASSIC_COMPARISON_DAG_FILES = {"cnpj_pipeline_classic.py", "exemplo_basico_classic.py"}
 EXPECTED_MART_ASSET_URI = (
     "postgres://postgres.data.svc.cluster.local:5432/warehouse/marts/fct_mercado_cnpj"
 )
@@ -122,8 +130,12 @@ def test_dag_ast_contract(dag_file: Path) -> None:
     assert "/opt/course" not in source
 
     tree = ast.parse(source, filename=str(dag_file))
-    assert _has_dag_decorator(tree), f"{dag_file.name} must define at least one @dag"
-    assert not _has_with_dag_context(tree), f"{dag_file.name} must not use `with DAG(...)`"
+    if dag_file.name in CLASSIC_COMPARISON_DAG_FILES:
+        assert _has_with_dag_context(tree), f"{dag_file.name} must use `with DAG(...) as dag`"
+        assert not _has_dag_decorator(tree), f"{dag_file.name} must not use the @dag decorator"
+    else:
+        assert _has_dag_decorator(tree), f"{dag_file.name} must define at least one @dag"
+        assert not _has_with_dag_context(tree), f"{dag_file.name} must not use `with DAG(...)`"
     assert not _has_sys_path_insert(tree), f"{dag_file.name} must not call sys.path.insert"
 
     top_imports = _top_level_import_roots(tree)
@@ -209,6 +221,24 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
     publish_task = pipeline_dag.get_task("publish_mart_asset")
     outlet_uris = [getattr(outlet, "uri", None) for outlet in publish_task.outlets]
     assert EXPECTED_MART_ASSET_URI in outlet_uris
+
+    classic_pipeline_dag = bag.dags["cnpj_pipeline_classic"]
+    assert getattr(classic_pipeline_dag, "schedule", None) is None
+    assert classic_pipeline_dag.catchup is False
+    assert classic_pipeline_dag.is_paused_upon_creation is True
+    assert required_tasks.issubset(set(classic_pipeline_dag.task_ids))
+    classic_publish_task = classic_pipeline_dag.get_task("publish_mart_asset")
+    classic_outlet_uris = [getattr(outlet, "uri", None) for outlet in classic_publish_task.outlets]
+    assert EXPECTED_MART_ASSET_URI in classic_outlet_uris
+
+    # Classic vs TaskFlow comparison DAGs must expose the very same 4 task IDs.
+    comparison_task_ids = {"inicio", "gerar_lote", "processar_lote", "resumo"}
+    for comparison_dag_id in ("exemplo_basico_classic", "exemplo_basico_taskflow"):
+        comparison_dag = bag.dags[comparison_dag_id]
+        assert getattr(comparison_dag, "schedule", None) is None
+        assert comparison_dag.catchup is False
+        assert comparison_dag.is_paused_upon_creation is True
+        assert set(comparison_dag.task_ids) == comparison_task_ids
 
     metrics_dag = bag.dags["cnpj_mart_metrics"]
     schedule = getattr(metrics_dag, "schedule", None)
