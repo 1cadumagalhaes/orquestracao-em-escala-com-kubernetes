@@ -1,0 +1,217 @@
+"""AST contract and real Airflow 3.4.0 DagBag tests for all DAGs under dags/."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType
+
+import cosmos.settings
+import pytest
+from airflow.dag_processing.dagbag import DagBag
+from airflow.sdk.definitions.timetables.trigger import CronTriggerTimetable
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DAGS_DIR = REPO_ROOT / "dags"
+EXPECTED_DAG_FILES = {
+    "synthetic_smoke.py",
+    "git_bundle_smoke.py",
+    "cnpj_pipeline.py",
+    "cnpj_isolated_audit.py",
+    "cnpj_mart_metrics.py",
+}
+EXPECTED_DAG_IDS = {
+    "synthetic_smoke",
+    "git_bundle_smoke",
+    "cnpj_pipeline",
+    "cnpj_isolated_audit",
+    "cnpj_mart_metrics",
+}
+EXPECTED_MART_ASSET_URI = (
+    "postgres://postgres.data.svc.cluster.local:5432/warehouse/marts/fct_mercado_cnpj"
+)
+DISALLOWED_TOP_LEVEL_IMPORTS = {"duckdb", "psycopg", "httpx", "requests"}
+
+
+def _dag_files() -> list[Path]:
+    return sorted(p for p in DAGS_DIR.glob("*.py") if p.name != "__init__.py")
+
+
+def _top_level_import_roots(tree: ast.Module) -> set[str]:
+    roots: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
+
+
+def _has_dag_decorator(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        for dec in node.decorator_list:
+            target = dec.func if isinstance(dec, ast.Call) else dec
+            if isinstance(target, ast.Name) and target.id == "dag":
+                return True
+            if isinstance(target, ast.Attribute) and target.attr == "dag":
+                return True
+    return False
+
+
+def _has_with_dag_context(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            ctx = item.context_expr
+            if isinstance(ctx, ast.Call):
+                func = ctx.func
+                if (isinstance(func, ast.Name) and func.id == "DAG") or (
+                    isinstance(func, ast.Attribute) and func.attr == "DAG"
+                ):
+                    return True
+    return False
+
+
+def _has_sys_path_insert(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "insert":
+            val = func.value
+            if (
+                isinstance(val, ast.Attribute)
+                and val.attr == "path"
+                and isinstance(val.value, ast.Name)
+                and val.value.id == "sys"
+            ):
+                return True
+    return False
+
+
+def _has_top_level_io_calls(tree: ast.Module) -> bool:
+    forbidden_calls = {"open_connection", "connect", "get", "post", "urlopen"}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for node in ast.walk(stmt):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in forbidden_calls:
+                return True
+            if isinstance(func, ast.Attribute) and func.attr in forbidden_calls:
+                return True
+    return False
+
+
+def test_dags_directory_matches_expected_set() -> None:
+    actual = {p.name for p in _dag_files()}
+    assert actual == EXPECTED_DAG_FILES
+
+
+@pytest.mark.parametrize("dag_file", _dag_files(), ids=lambda p: p.name)
+def test_dag_ast_contract(dag_file: Path) -> None:
+    source = dag_file.read_text(encoding="utf-8")
+    assert "5861" not in source
+    assert "/opt/course" not in source
+
+    tree = ast.parse(source, filename=str(dag_file))
+    assert _has_dag_decorator(tree), f"{dag_file.name} must define at least one @dag"
+    assert not _has_with_dag_context(tree), f"{dag_file.name} must not use `with DAG(...)`"
+    assert not _has_sys_path_insert(tree), f"{dag_file.name} must not call sys.path.insert"
+
+    top_imports = _top_level_import_roots(tree)
+    assert top_imports & DISALLOWED_TOP_LEVEL_IMPORTS == set(), (
+        f"{dag_file.name} imports disallowed runtime/network libs at top level"
+    )
+    assert not _has_top_level_io_calls(tree), (
+        f"{dag_file.name} must not execute DB/network calls at module top level"
+    )
+
+
+def _load_pipeline_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.setenv("AIRFLOW__CORE__LOAD_EXAMPLES", "False")
+    monkeypatch.setenv("AIRFLOW__COSMOS__ENABLE_CACHE_DBT_LS", "false")
+    monkeypatch.setattr(cosmos.settings, "enable_cache_dbt_ls", False)
+    spec = importlib.util.spec_from_file_location(
+        "dags_cnpj_pipeline_under_test", DAGS_DIR / "cnpj_pipeline.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("params_month", "expected"),
+    [("", "2026-09"), ("2026-11", "2026-11")],
+    ids=["blank-month-falls-back-to-interval", "explicit-month-wins"],
+)
+def test_resolve_month_derives_backfill_month(
+    params_month: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_pipeline_module(monkeypatch)
+    context = {
+        "params": {"month": params_month},
+        "data_interval_start": datetime(2026, 9, 1, tzinfo=UTC),
+    }
+    assert module._resolve_month(context) == expected
+
+
+def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AIRFLOW__CORE__LOAD_EXAMPLES", "False")
+    monkeypatch.setenv("AIRFLOW__COSMOS__ENABLE_CACHE_DBT_LS", "false")
+    monkeypatch.setattr(cosmos.settings, "enable_cache_dbt_ls", False)
+
+    bag = DagBag(dag_folder=str(DAGS_DIR))
+    assert bag.import_errors == {}
+    assert set(bag.dags.keys()) == EXPECTED_DAG_IDS
+
+    for dag_id, dag_obj in bag.dags.items():
+        assert dag_obj.catchup is False, f"{dag_id} must set catchup=False"
+        assert dag_obj.start_date is not None, f"{dag_id} must have start_date"
+        assert dag_obj.start_date.tzinfo is not None, f"{dag_id} start_date must be tz-aware"
+        utcoffset = dag_obj.start_date.utcoffset()
+        assert utcoffset is not None
+        assert utcoffset.total_seconds() == 0
+
+    pipeline_dag = bag.dags["cnpj_pipeline"]
+    required_tasks = {
+        "resolve_sources",
+        "load_raw_archive",
+        "dbt_warehouse.dbt_producer_watcher",
+        "dbt_warehouse.dbt_test",
+        "publish_mart_asset",
+    }
+    assert required_tasks.issubset(set(pipeline_dag.task_ids))
+    assert int(pipeline_dag.default_args["retries"]) >= 2
+    assert pipeline_dag.default_args["retry_exponential_backoff"] is True
+
+    # Native Airflow 3 Backfill (`airflow backfill create`, UI Backfill) needs a real timetable.
+    assert getattr(pipeline_dag, "schedule", None) == "@monthly"
+    assert isinstance(pipeline_dag.timetable, CronTriggerTimetable)
+    # Backfill must never fan out into concurrent runs: parallel `dbt build` runs collide on
+    # PostgreSQL table-rename DDL, and catchup from 2025-01-01 would flood the cluster.
+    assert pipeline_dag.catchup is False
+    assert pipeline_dag.max_active_runs == 1
+    # Reruns/clears of historical runs must stay pinned to the DAG Bundle version that
+    # started the run instead of silently re-executing old months on newer code.
+    assert getattr(pipeline_dag, "rerun_with_latest_version", None) is False
+    assert "backfill" in pipeline_dag.tags
+
+    publish_task = pipeline_dag.get_task("publish_mart_asset")
+    outlet_uris = [getattr(outlet, "uri", None) for outlet in publish_task.outlets]
+    assert EXPECTED_MART_ASSET_URI in outlet_uris
+
+    metrics_dag = bag.dags["cnpj_mart_metrics"]
+    schedule = getattr(metrics_dag, "schedule", None)
+    assert isinstance(schedule, list)
+    scheduled_uris = [getattr(item, "uri", None) for item in schedule]
+    assert EXPECTED_MART_ASSET_URI in scheduled_uris

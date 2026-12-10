@@ -1,0 +1,709 @@
+"""Isolated unit tests for cnpj_intel.lab.{preflight,cluster,secrets,deploy}."""
+
+from __future__ import annotations
+
+import base64
+import json
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from cnpj_intel.lab import deploy as lab_deploy
+from cnpj_intel.lab import smoke as lab_smoke
+from cnpj_intel.lab.cluster import render_k3d_config
+from cnpj_intel.lab.config import LabError, LabPaths, repo_identity
+from cnpj_intel.lab.deploy import VALID_MODULES, deploy_airflow, resolve_modules
+from cnpj_intel.lab.preflight import (
+    check_binaries,
+    check_docker_daemon,
+    check_inotify,
+    check_ports,
+    check_repo_filesystem,
+    detect_wsl2,
+)
+from cnpj_intel.lab.secrets import (
+    SECRET_GENERATORS,
+    build_airflow_secrets,
+    build_warehouse_secrets,
+    ensure_local_secrets,
+)
+from cnpj_intel.lab.smoke import (
+    SMOKE_TARGETS,
+    run_native_backfill,
+    smoke_backfill,
+    smoke_observability,
+)
+
+
+def _proc(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=["cmd"], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Linux version 6.8.0-generic (gcc)", False),
+        ("Linux version 5.15.167.4-microsoft-standard-WSL2", True),
+        ("Linux version 6.6.0-WSL2", True),
+    ],
+)
+def test_detect_wsl2(text: str, expected: bool) -> None:
+    assert detect_wsl2(text) is expected
+
+
+def test_check_repo_filesystem(tmp_path: Path) -> None:
+    assert check_repo_filesystem(Path("/mnt/c/work/repo"), is_wsl2=True).status == "fail"
+    assert check_repo_filesystem(Path("/mnt/c/work/repo"), is_wsl2=False).status == "ok"
+    assert check_repo_filesystem(tmp_path, is_wsl2=True).status == "ok"
+    assert check_repo_filesystem(tmp_path, is_wsl2=False).status == "ok"
+
+
+def test_check_binaries_wsl_interop_and_optional_tools() -> None:
+    def all_linux_with_fusion(name: str) -> str | None:
+        return f"/usr/local/bin/{name}"
+
+    res_ok = check_binaries(
+        which_fn=all_linux_with_fusion,
+        is_wsl2=True,
+        run_fn=lambda _cmd, **_kw: _proc(0, stdout="dbt-fusion 2.0.0-preview.175\n"),
+    )
+    assert all(item.status == "ok" for item in res_ok)
+
+    def wsl_exe_and_missing_optional(name: str) -> str | None:
+        if name == "kubectl":
+            return "/mnt/c/Program Files/kubectl.exe"
+        if name in {"kubeconform", "dbt"}:
+            return None
+        return f"/usr/bin/{name}"
+
+    res_mixed = check_binaries(which_fn=wsl_exe_and_missing_optional, is_wsl2=True)
+    by_name = {item.name: item for item in res_mixed}
+    assert by_name["bin:kubectl"].status == "fail"
+    assert "Windows executable" in by_name["bin:kubectl"].detail
+    assert by_name["bin:kubeconform"].status == "warn"
+    assert by_name["bin:dbt"].status == "warn"
+    assert by_name["bin:docker"].status == "ok"
+
+
+def test_check_docker_daemon_variants() -> None:
+    unreachable = check_docker_daemon(run_fn=lambda _cmd, **_kw: _proc(1, stderr="cannot connect"))
+    assert len(unreachable) == 1
+    assert unreachable[0].status == "fail"
+
+    low_mem_payload = json.dumps({"MemTotal": 4 * 1024**3, "Architecture": "x86_64"})
+    low_mem = check_docker_daemon(run_fn=lambda _cmd, **_kw: _proc(0, stdout=low_mem_payload))
+    by_name = {item.name: item for item in low_mem}
+    assert by_name["docker_daemon"].status == "ok"
+    assert by_name["docker_memory"].status == "warn"
+    assert ".wslconfig" in by_name["docker_memory"].detail
+    assert by_name["docker_arch"].status == "ok"
+    assert "amd64" in by_name["docker_arch"].detail
+
+    ok_payload = json.dumps({"MemTotal": 8 * 1024**3, "Architecture": "aarch64"})
+    ok_res = check_docker_daemon(run_fn=lambda _cmd, **_kw: _proc(0, stdout=ok_payload))
+    by_name_ok = {item.name: item for item in ok_res}
+    assert by_name_ok["docker_memory"].status == "ok"
+    assert "arm64" in by_name_ok["docker_arch"].detail
+
+
+def test_check_inotify() -> None:
+    low = check_inotify(read_text_fn=lambda p: "128\n" if "instances" in p.name else "8192\n")
+    assert low.status == "warn"
+
+    high = check_inotify(read_text_fn=lambda p: "512\n" if "instances" in p.name else "524288\n")
+    assert high.status == "ok"
+
+    def raise_oserror(_path: Path) -> str:
+        raise OSError("unreadable")
+
+    skipped = check_inotify(read_text_fn=raise_oserror)
+    assert skipped.status == "ok"
+
+
+def test_check_ports() -> None:
+    down = check_ports(
+        (18080, 18081),
+        cluster_running_fn=lambda: False,
+        bind_fn=lambda port: port != 18080,
+    )
+    assert down[0].status == "fail"
+    assert down[1].status == "ok"
+
+    up = check_ports(
+        (18080, 18081),
+        cluster_running_fn=lambda: True,
+        bind_fn=lambda port: port != 18080,
+    )
+    assert up[0].status == "ok"
+    assert "running" in up[0].detail
+    assert up[1].status == "ok"
+
+
+def test_repo_identity_and_render_k3d_config(tmp_path: Path) -> None:
+    rid = repo_identity(tmp_path)
+    assert len(rid) == 16
+    assert int(rid, 16) >= 0
+    assert repo_identity(tmp_path) == rid
+
+    dags_dir = tmp_path / "dags"
+    git_dir = tmp_path / "git-origin"
+    dags_dir.mkdir()
+    git_dir.mkdir()
+    template = Path(__file__).resolve().parents[1] / "infra" / "k3d" / "cluster.yaml"
+    output = tmp_path / "out" / "cluster.yaml"
+
+    rendered_path = render_k3d_config(template, output, tmp_path, dags_dir, git_dir, rid)
+    text = rendered_path.read_text(encoding="utf-8")
+    assert "__DAGS_PATH__" not in text
+    assert "__GIT_ORIGIN_PATH__" not in text
+    assert "__REPO_ID__" not in text
+    assert str(dags_dir.resolve()) in text
+    assert str(git_dir.resolve()) in text
+    assert f"cnpj-intel.lab/repo={rid}" in text
+
+    bad_dags = tmp_path / "bad:dir"
+    bad_dags.mkdir()
+    with pytest.raises(LabError, match="Unsupported character"):
+        render_k3d_config(template, output, tmp_path, bad_dags, git_dir, rid)
+
+    bad_template = tmp_path / "bad-cluster.yaml"
+    bad_template.write_text("kind: Simple\n", encoding="utf-8")
+    with pytest.raises(LabError, match="Expected placeholder"):
+        render_k3d_config(bad_template, output, tmp_path, dags_dir, git_dir, rid)
+
+
+def test_secrets_generation_and_payload_builders(tmp_path: Path) -> None:
+    secrets_dir = tmp_path / "secrets"
+    first = ensure_local_secrets(secrets_dir)
+    assert set(first.keys()) == set(SECRET_GENERATORS.keys())
+
+    for filename, value in first.items():
+        path = secrets_dir / filename
+        assert path.is_file()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        raw = path.read_text(encoding="utf-8")
+        assert not raw.endswith("\n")
+        assert raw == value
+
+    # Valid URL-safe base64 32-byte Fernet key and 64-char hex encryption key.
+    fernet_raw = base64.urlsafe_b64decode(first["airflow-fernet-key"].encode("ascii"))
+    assert len(fernet_raw) == 32
+    assert len(first["whodb-encryption-key"]) == 64
+    int(first["whodb-encryption-key"], 16)
+
+    # Idempotent across calls.
+    second = ensure_local_secrets(secrets_dir)
+    assert second == first
+
+    warehouse_secrets = build_warehouse_secrets(first)
+    assert set(warehouse_secrets.keys()) == {"postgres-bootstrap", "whodb-profiles"}
+    profiles = json.loads(warehouse_secrets["whodb-profiles"]["postgres"])
+    assert [p["alias"] for p in profiles] == ["warehouse", "airflow", "keda_queue"]
+    assert warehouse_secrets["whodb-profiles"]["encryption-key"] == first["whodb-encryption-key"]
+
+    airflow_secrets = build_airflow_secrets(first)
+    assert set(airflow_secrets.keys()) == {
+        "airflow-metadata",
+        "airflow-warehouse-conn",
+        "airflow-admin-auth",
+        "airflow-fernet",
+        "airflow-api-secret",
+        "airflow-jwt-secret",
+        "airflow-webserver-secret",
+    }
+    auth_json = json.loads(airflow_secrets["airflow-admin-auth"]["simple-auth-passwords.json"])
+    assert auth_json == {"admin": first["airflow-admin-password"]}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("core", ["warehouse", "airflow"]),
+        ("all", list(VALID_MODULES)),
+        ("argo,warehouse,keda", ["warehouse", "keda", "argo"]),
+        (["observability", "airflow"], ["airflow", "observability"]),
+        ("", ["warehouse", "airflow"]),
+    ],
+)
+def test_resolve_modules_valid(raw: str | list[str], expected: list[str]) -> None:
+    assert resolve_modules(raw) == expected
+
+
+def test_resolve_modules_rejects_unknown() -> None:
+    with pytest.raises(LabError, match="Unknown module"):
+        resolve_modules("warehouse,nonexistent")
+
+
+def test_deploy_airflow_overrides_all_image_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    secrets = ensure_local_secrets(tmp_path / "secrets")
+    captured_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(lab_deploy, "_ensure_namespace", lambda _paths, _ns: None)
+    monkeypatch.setattr(lab_deploy, "apply_k8s_secret", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(lab_deploy, "_rollout_status", lambda *_args, **_kwargs: None)
+
+    def fake_run_cmd(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured_cmds.append(list(cmd))
+        return _proc(0)
+
+    monkeypatch.setattr(lab_deploy, "run_cmd", fake_run_cmd)
+
+    deploy_airflow(paths, secrets, "sha-abc1234")
+
+    helm_upgrade = next(cmd for cmd in captured_cmds if cmd[:3] == ["helm", "upgrade", "--install"])
+    set_pairs = [helm_upgrade[i + 1] for i, flag in enumerate(helm_upgrade) if flag == "--set"]
+    assert "defaultAirflowTag=sha-abc1234" in set_pairs
+    assert "images.airflow.tag=sha-abc1234" in set_pairs
+    assert "images.pod_template.tag=sha-abc1234" in set_pairs
+
+
+def test_smoke_targets_orders_backfill_after_pipeline() -> None:
+    assert SMOKE_TARGETS.index("backfill") == SMOKE_TARGETS.index("pipeline") + 1
+    assert SMOKE_TARGETS == (
+        "warehouse",
+        "airflow",
+        "pipeline",
+        "backfill",
+        "keda",
+        "observability",
+        "argo",
+    )
+
+
+@pytest.mark.parametrize(
+    ("from_date", "to_date", "max_active_runs"),
+    [
+        ("2026-13-01", "2026-10-01", 1),
+        ("2026-09-01", "not-a-date", 1),
+        ("20260901", "2026-10-01", 1),
+        ("2026-10-01", "2026-09-01", 1),
+        ("2026-09-01", "2026-10-01", 0),
+    ],
+)
+def test_run_native_backfill_validates_inputs(
+    tmp_path: Path, from_date: str, to_date: str, max_active_runs: int
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    with pytest.raises(LabError):
+        run_native_backfill(
+            paths,
+            from_date=from_date,
+            to_date=to_date,
+            max_active_runs=max_active_runs,
+        )
+
+
+def test_run_native_backfill_dry_run_skips_unpause_and_polling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    calls: list[list[str]] = []
+
+    def fake_airflow_cli(_paths: LabPaths, args: list[str], **_kwargs: object) -> str:
+        calls.append(list(args))
+        return "Dry run complete"
+
+    monkeypatch.setattr(lab_smoke, "_airflow_cli", fake_airflow_cli)
+
+    summary = run_native_backfill(
+        paths,
+        from_date="2026-09-01",
+        to_date="2026-10-01",
+        mode="demo",
+        dry_run=True,
+    )
+
+    assert len(calls) == 1
+    assert calls[0][:2] == ["backfill", "create"]
+    assert "2026-09-01T00:00:00Z" in calls[0]
+    assert "2026-10-01T00:00:00Z" in calls[0]
+    assert "--dry-run" in calls[0]
+    assert "--dag-run-conf" in calls[0]
+    assert "--run-on-latest-version" not in calls[0]
+    assert "--no-run-on-latest-version" not in calls[0]
+    assert "Dry run complete" in summary
+
+
+@pytest.mark.parametrize(
+    ("run_on_latest_version", "expected_flag", "unexpected_flag"),
+    [
+        (True, "--run-on-latest-version", "--no-run-on-latest-version"),
+        (False, "--no-run-on-latest-version", "--run-on-latest-version"),
+    ],
+)
+def test_run_native_backfill_run_on_latest_version_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_on_latest_version: bool,
+    expected_flag: str,
+    unexpected_flag: str,
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    calls: list[list[str]] = []
+
+    def fake_airflow_cli(_paths: LabPaths, args: list[str], **_kwargs: object) -> str:
+        calls.append(list(args))
+        return "Dry run complete"
+
+    monkeypatch.setattr(lab_smoke, "_airflow_cli", fake_airflow_cli)
+
+    run_native_backfill(
+        paths,
+        run_on_latest_version=run_on_latest_version,
+        dry_run=True,
+    )
+
+    assert len(calls) == 1
+    assert expected_flag in calls[0]
+    assert unexpected_flag not in calls[0]
+
+
+def test_run_native_backfill_wait_handles_tz_offset_and_fails_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    calls: list[list[str]] = []
+    poll_responses = iter(
+        [
+            json.dumps(
+                [
+                    {
+                        "run_id": "backfill__2026-09",
+                        "logical_date": "2026-09-01T03:00:00+00:00",
+                        "state": "success",
+                    },
+                    {
+                        "run_id": "backfill__2026-10",
+                        "logical_date": "2026-10-01T03:00:00+00:00",
+                        "state": "running",
+                    },
+                ]
+            ),
+            json.dumps(
+                [
+                    {
+                        "run_id": "backfill__2026-09",
+                        "logical_date": "2026-09-01T03:00:00+00:00",
+                        "state": "success",
+                    },
+                    {
+                        "run_id": "backfill__2026-10",
+                        "logical_date": "2026-10-01T03:00:00+00:00",
+                        "state": "success",
+                    },
+                ]
+            ),
+        ]
+    )
+
+    def fake_airflow_cli(_paths: LabPaths, args: list[str], **_kwargs: object) -> str:
+        calls.append(list(args))
+        if args[:2] == ["dags", "list-runs"]:
+            return next(poll_responses)
+        return "created"
+
+    monkeypatch.setattr(lab_smoke, "_airflow_cli", fake_airflow_cli)
+    monkeypatch.setattr(lab_smoke.time, "sleep", lambda _s: None)
+
+    summary = run_native_backfill(
+        paths,
+        from_date="2026-09-01",
+        to_date="2026-10-01",
+        wait=True,
+        timeout_s=60,
+    )
+    assert calls[0] == ["dags", "unpause", "cnpj_pipeline"]
+    assert calls[1][:2] == ["backfill", "create"]
+    assert "months=2026-09,2026-10 succeeded" in summary
+
+    def fail_fast_cli(_paths: LabPaths, args: list[str], **_kwargs: object) -> str:
+        if args[:2] == ["dags", "list-runs"]:
+            return json.dumps(
+                [
+                    {
+                        "run_id": "backfill__2026-09",
+                        "logical_date": "2026-09-01T03:00:00+00:00",
+                        "state": "failed",
+                    },
+                ]
+            )
+        return "created"
+
+    monkeypatch.setattr(lab_smoke, "_airflow_cli", fail_fast_cli)
+    with pytest.raises(LabError, match="2026-09 failed"):
+        run_native_backfill(
+            paths,
+            from_date="2026-09-01",
+            to_date="2026-10-01",
+            wait=True,
+            timeout_s=60,
+        )
+
+
+def test_smoke_backfill_reconciles_three_months(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    monkeypatch.setattr(
+        lab_smoke,
+        "run_native_backfill",
+        lambda *_args, **_kwargs: "backfill (cnpj_pipeline 2026-09-01..2026-10-01, mode=demo): ok",
+    )
+    monkeypatch.setattr(
+        lab_smoke,
+        "_psql",
+        lambda *_args, **_kwargs: "2026-09=2000\n2026-10=2000\n2026-11=2000",
+    )
+
+    summary = smoke_backfill(paths)
+    assert "6000" in summary
+
+    monkeypatch.setattr(
+        lab_smoke,
+        "_psql",
+        lambda *_args, **_kwargs: "2026-09=2000\n2026-11=2000",
+    )
+    with pytest.raises(LabError, match="reconciliation mismatch"):
+        smoke_backfill(paths)
+
+
+def test_parse_airflow_json_ignores_warning_banner() -> None:
+    raw = (
+        "2026-12-10T03:54:39Z [warning  ] Could not import graphviz.\n"
+        "Run `pip install graphviz` [py.warnings]\n"
+        '[{"dag_id": "cnpj_pipeline", "state": "success"}]\n'
+    )
+    assert lab_smoke._parse_airflow_json(raw) == [{"dag_id": "cnpj_pipeline", "state": "success"}]
+    assert lab_smoke._parse_airflow_json("") == []
+
+
+def test_psql_uses_stdin_when_variables_provided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    captured: list[tuple[list[str], str | None]] = []
+
+    def fake_kubectl(
+        _paths: LabPaths, args: list[str], *, input_text: str | None = None, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        captured.append((list(args), input_text))
+        return _proc(0, stdout="2|2\n")
+
+    monkeypatch.setattr(lab_smoke, "_kubectl", fake_kubectl)
+
+    out = lab_smoke._psql(
+        paths,
+        "keda",
+        "keda_queue",
+        "SELECT COUNT(*) FROM validation_jobs WHERE id IN (:id1, :id2)",
+        variables={"id1": "1", "id2": "2"},
+    )
+    assert out == "2|2"
+    args, input_text = captured[0]
+    assert args[:2] == ["exec", "-i"]
+    assert args[-2:] == ["-f", "-"]
+    assert input_text == "SELECT COUNT(*) FROM validation_jobs WHERE id IN (:id1, :id2);\n"
+
+
+class _FakeResponse:
+    def __init__(self, payload: object, status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise AssertionError(f"unexpected status {self.status_code}")
+
+    def json(self) -> object:
+        return self._payload
+
+
+def _query_payload(value: str) -> dict[str, object]:
+    return {"data": {"result": [{"value": [0, value]}]}}
+
+
+def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    secrets = {"grafana-admin-password": "pw"}
+    kubectl_args: list[list[str]] = []
+    rollouts: list[tuple[str, str]] = []
+    run_cmds: list[list[str]] = []
+    secrets_applied: list[str] = []
+
+    monkeypatch.setattr(
+        lab_deploy,
+        "_kubectl",
+        lambda _paths, args, **_kwargs: kubectl_args.append(list(args)) or _proc(0),
+    )
+    monkeypatch.setattr(
+        lab_deploy,
+        "_rollout_status",
+        lambda _paths, ns, resource, **_kwargs: rollouts.append((ns, resource)),
+    )
+    monkeypatch.setattr(
+        lab_deploy, "run_cmd", lambda cmd, **_kwargs: run_cmds.append(list(cmd)) or _proc(0)
+    )
+    monkeypatch.setattr(
+        lab_deploy,
+        "apply_k8s_secret",
+        lambda _kubeconfig, _ctx, _ns, name, _data: secrets_applied.append(name),
+    )
+
+    lab_deploy.deploy_observability(paths, secrets)
+
+    applied = [args[args.index("-f") + 1] for args in kubectl_args if "apply" in args]
+    assert [Path(item).name for item in applied] == [
+        "prometheus.yaml",
+        "kube-state-metrics.yaml",
+        "dashboards.yaml",
+    ]
+    assert all(Path(item).parent == paths.root / "infra/observability" for item in applied)
+    assert ["-n", "monitoring", "rollout", "restart", "deployment/prometheus"] in kubectl_args
+    assert rollouts == [
+        ("monitoring", "deployment/prometheus"),
+        ("monitoring", "deployment/kube-state-metrics"),
+        ("monitoring", "deployment/grafana"),
+    ]
+    assert secrets_applied == ["grafana-admin-auth"]
+    helm_upgrade = next(cmd for cmd in run_cmds if cmd[:3] == ["helm", "upgrade", "--install"])
+    assert helm_upgrade[3] == "grafana"
+    assert "grafana/grafana" in helm_upgrade
+
+
+def _install_observability_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    dashboard_uids: list[str],
+    *,
+    node_ready_value: str = "1",
+) -> tuple[list[str], list[str]]:
+    queries: list[str] = []
+    client_paths: list[str] = []
+
+    def fake_get(
+        url: str, params: dict[str, str] | None = None, **_kwargs: object
+    ) -> _FakeResponse:
+        if url.endswith("/api/v1/query"):
+            assert params is not None
+            query = params["query"]
+            queries.append(query)
+            if query == "cnpj_pipeline_mart_estabelecimentos":
+                return _FakeResponse(_query_payload("1750"))
+            if query == "airflow_dagbag_size":
+                return _FakeResponse(_query_payload("4"))
+            if 'kube_node_status_condition{condition="Ready",status="true"}' in query:
+                return _FakeResponse(_query_payload(node_ready_value))
+            raise AssertionError(f"unexpected PromQL: {query}")
+        if url.endswith("/api/v1/alerts"):
+            return _FakeResponse(
+                {
+                    "data": {
+                        "alerts": [
+                            {"state": "pending", "labels": {"alertname": "OutraAlerta"}},
+                            {
+                                "state": "firing",
+                                "labels": {"alertname": "CnpjMartEstabelecimentosAtivos"},
+                            },
+                        ]
+                    }
+                }
+            )
+        raise AssertionError(f"unexpected Prometheus URL: {url}")
+
+    class _FakeClient:
+        def __init__(self, *_args: object, auth: tuple[str, str] | None = None, **_kwargs: object):
+            assert auth == ("admin", "s3cr3t-pw")
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def get(
+            self, url: str, params: dict[str, str] | None = None, **_kwargs: object
+        ) -> _FakeResponse:
+            client_paths.append(url)
+            if url.endswith("/api/health"):
+                return _FakeResponse({}, status_code=200)
+            if url.endswith("/api/datasources/uid/prometheus"):
+                return _FakeResponse({"type": "prometheus", "uid": "prometheus"})
+            if url.endswith("/api/search"):
+                assert params == {"type": "dash-db"}
+                return _FakeResponse([{"uid": uid} for uid in dashboard_uids])
+            raise AssertionError(f"unexpected Grafana URL: {url}")
+
+    monkeypatch.setattr(lab_smoke.httpx, "get", fake_get)
+    monkeypatch.setattr(lab_smoke.httpx, "Client", _FakeClient)
+    monkeypatch.setattr(lab_smoke.time, "sleep", lambda _s: None)
+    return queries, client_paths
+
+
+def _write_grafana_password(paths: LabPaths) -> None:
+    paths.secrets_dir.mkdir(parents=True, exist_ok=True)
+    paths.secrets_dir.chmod(0o700)
+    (paths.secrets_dir / "grafana-admin-password").write_text("s3cr3t-pw\n", encoding="utf-8")
+
+
+def test_smoke_observability_checks_three_metrics_three_dashboards_and_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    _write_grafana_password(paths)
+    queries, client_paths = _install_observability_fakes(
+        monkeypatch, ["cnpj-demo", "airflow-health", "kubernetes-health"]
+    )
+
+    summary = smoke_observability(paths)
+
+    assert set(queries) == {
+        "cnpj_pipeline_mart_estabelecimentos",
+        "airflow_dagbag_size",
+        'sum(kube_node_status_condition{condition="Ready",status="true"})',
+    }
+    assert "/api/health" in " ".join(client_paths)
+    assert any(path.endswith("/api/datasources/uid/prometheus") for path in client_paths)
+    assert any(path.endswith("/api/search") for path in client_paths)
+    assert "cnpj-demo, airflow-health, kubernetes-health" in summary
+    assert "CnpjMartEstabelecimentosAtivos" in summary
+    log_text = paths.alerts_log.read_text(encoding="utf-8")
+    assert "CnpjMartEstabelecimentosAtivos" in log_text
+    assert "value=1750.0" in log_text
+    assert "s3cr3t-pw" not in log_text
+
+
+def test_smoke_observability_fails_when_kubernetes_health_dashboard_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    _write_grafana_password(paths)
+    _install_observability_fakes(monkeypatch, ["cnpj-demo", "airflow-health"])
+
+    with pytest.raises(LabError, match="kubernetes-health"):
+        smoke_observability(paths)
+    assert not paths.alerts_log.exists()
+
+
+def test_smoke_observability_fails_when_health_metric_stays_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    _write_grafana_password(paths)
+    _install_observability_fakes(
+        monkeypatch, ["cnpj-demo", "airflow-health", "kubernetes-health"], node_ready_value="0"
+    )
+    ticks = iter(range(0, 1000, 10))
+    monkeypatch.setattr(lab_smoke.time, "monotonic", lambda: float(next(ticks, 10_000)))
+
+    with pytest.raises(LabError, match="kube_node_status_condition"):
+        smoke_observability(paths)
