@@ -1,713 +1,488 @@
-# Guia de gravação — CNPJ Intel (rascunho técnico)
-
-Rode da raiz do repositório. Alvo: **linux/amd64**. No Apple Silicon, rode o kind via emulação ou numa máquina amd64; emulação não faz parte da prova. Nenhum passo abaixo usa o kubeconfig global. Versões: kind `0.33.0` (Kubernetes `1.37.0`), Helm `>=3.19.0` (desktop `4.3.0`), chart oficial `1.22.0` com override Airflow `3.4.0`, KEDA `2.17.2`, `uv 0.13.7`, Python `3.13` (`3.13.18` na imagem oficial) e DuckDB `2.0.0`.
-
-**A divisão por aula abaixo é uma proposta de gravação, não o roteiro oficial.** O repositório não numera os vídeos; confirme os rótulos (`1.1`, `3.4`…) com o roteiro da Clara antes de gravar. O que importa aqui é o par comando → tela.
-
-| Item | Estado | Prova |
-|---|---|---|
-| 1.1 inventário | **verificado** | 23 ZIPs, [pipeline.md](EVIDENCE/pipeline.md) |
-| 1.2 silver/gold/mart pela CLI | **verificado** hoje com DuckDB `2.0.0` | contagens idênticas à prova com `1.4.4` |
-| 2.x cluster e fundamentos | **verificado** | [fundamentos.md](EVIDENCE/fundamentos.md) |
-| 3.1 helm, migração, UI | **verificado** hoje | [airflow-3.4.0.md](EVIDENCE/airflow-3.4.0.md) |
-| 3.2 bundle Git | **verificado** hoje | [airflow-cnpj.md](EVIDENCE/airflow-cnpj.md) |
-| 3.3 imagem e hostPath | **verificado** hoje | [imagens-3.4.0.md](EVIDENCE/imagens-3.4.0.md) |
-| 3.4 DAG mapeada, 8 pods | **verificado** hoje | run `cnpj-live-head-20261203040551` |
-| 3.5 mês completo | **verificado** em 03/12, **não** no cluster atual | [escala-3.4.0.md](EVIDENCE/escala-3.4.0.md) |
-| 3.6 testes e versão do bundle | **verificado** | [verificacoes-3.4.0.md](EVIDENCE/verificacoes-3.4.0.md) |
-| 4.1 fila e consumidor | **verificado** hoje | [keda.md](EVIDENCE/keda.md) |
-| 4.2 0 → 2 → 0 | **verificado** hoje | `keda-live.log` |
-| 4.3 limites da demo | leitura, sem passo de tela | [keda.md](EVIDENCE/keda.md) |
-
-## Aula 1.1 — inventário e download
-
-```bash
-uv sync --locked
-uv run --locked cnpj-intel --root .local/receita --month 2026-11 list
-```
-
-**Na tela:** `uv sync` instala 10 pacotes; o `list` mostra 23 arquivos (`10 Empresas`, `10 Estabelecimentos`, 3 referências) e, sem `--offline`, baixa o que falta. **Erro provável:** `Incomplete full source set` = competência errada ou cache incompleto; confira `--month` e rode sem `--offline` uma vez. `requires-python >=3.13,<3.14` = Python velho; `uv python install 3.13`.
-
-## Aula 1.2 — silver → gold → mart
-
-```bash
-uv run --locked cnpj-intel --root .local/receita --month 2026-11 silver
-uv run --locked cnpj-intel --root .local/receita --month 2026-11 --offline gold
-uv run --locked cnpj-intel --root .local/receita --month 2026-11 --offline mart
-```
-
-**Na tela (mês de `2026-11`):** silver com 23 arquivos, **71.068.586** empresas e **74.373.417** estabelecimentos; gold `rows=74373417 unmatched=0 conflicts=51`; mart `rows=551947`. A soma do mart conserva os `74373417` estabelecimentos e os `28654378` ativos. **Erro provável:** `Gold join changed row count` = versão anterior à correção da chave de empresa duplicada; não desative a checagem. `Invalid Input Error` na leitura do CSV = `quote`/`escape` do parser do DuckDB; use o `read_csv` do pacote, não um parser próprio.
-
-**A validar:** nada. Rodado neste host com DuckDB `2.0.0` em 03/12, mesma competência e mesmos ZIPs: 23 arquivos, **71.068.586** empresas, **74.373.417** estabelecimentos, gold `rows=74373417 unmatched=0 conflicts=51` (`198,171 s`) e mart `rows=551947` (`22,24 s`). As contagens são **idênticas** às da execução com `1.4.4`; os bytes dos Parquets diferem ~0,2% (`1.308.103.807` no gold, antes `1.305.815.707`), que é encoding/compressão entre versões, não linha a mais ou a menos. Não compare sha256 de arquivo entre versões do DuckDB.
-
-## Aula 2.x — cluster, Pod, Job, CronJob e OOM
-
-### 2.2 — cluster e recursos
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md).*
-
-```
-$ bash scripts/kind-up.sh
-Thanks for using kind! 😊
-$ kubectl get nodes
-NAME                            STATUS   ROLES           AGE   VERSION
-cnpj-intel-5861-control-plane   Ready    control-plane   34m   v1.37.0
-cnpj-intel-5861-worker          Ready    <none>          34m   v1.37.0
-```
-
-A saída do script é a do `kind create cluster`; a última linha, `Thanks for using kind! 😊`, é a que a tela mostra.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl cluster-info
-Kubernetes control plane is running at https://127.0.0.1:42651
-CoreDNS is running at https://127.0.0.1:42651/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get ns
-NAME                 STATUS   AGE
-airflow              Active   34m
-argo                 Active   6m47s
-argocd               Active   6m49s
-cnpj-intel           Active   20m
-default              Active   34m
-keda                 Active   17m
-kube-node-lease      Active   34m
-kube-public          Active   34m
-kube-system          Active   34m
-local-path-storage   Active   34m
-monitoring           Active   11m
-```
-
-**Corte:** esta leitura não é de cluster recém-criado — ela mostra a ordem em que os namespaces nasceram na sessão de 03/12 (airflow, depois cnpj-intel, keda, monitoring, argo/argocd). Em cluster recém-criado a tela mostra só os cinco namespaces do kind; a comparação com a lista acima é o que se explica em vídeo.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl describe node cnpj-intel-5861-worker   (trecho Allocatable)
-Allocatable:
-  cpu:                12
-  ephemeral-storage:  1022060990464
-  hugepages-1Gi:      0
-  hugepages-2Mi:      0
-  memory:             32777104Ki
-  pods:               110
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl describe node cnpj-intel-5861-worker   (trecho Allocated resources)
-Allocated resources:
-  (Total limits may be over 100 percent, i.e., overcommitted.)
-  Resource           Requests      Limits
-  --------           --------      ------
-  cpu                2200m (18%)   2250m (18%)
-  memory             4018Mi (12%)  10Gi (31%)
-  ephemeral-storage  0 (0%)        0 (0%)
-  hugepages-1Gi      0 (0%)        0 (0%)
-  hugepages-2Mi      0 (0%)        0 (0%)
-```
-
-### 2.3 — Pods, Jobs e CronJobs
-
-Os quatro objetos moram num arquivo só:
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ grep -rln 'kind: Pod\|kind: Job\|kind: CronJob' --include='*.yaml' . | sort
-./infra/fundamentals/namespace.yaml
-./infra/observability/prometheus.yaml
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ grep -n 'image:' infra/fundamentals/namespace.yaml
-74:      image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
-108:      image: python:3.13.7-alpine@sha256:9ba6d8cbebf0fb6546ae71f2a1c14f6ffd2fdab83af7fa5669734ef30ad48844
-150:          image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
-195:              image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
-```
-
-(74 = Pod `fundamentals-normal`; 108 = Pod `fundamentals-oom`; 150 = Job; 195 = CronJob.)
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ bash scripts/fundamentals-up.sh
-namespace/cnpj-intel created
-resourcequota/cnpj-intel-budget created
-limitrange/cnpj-intel-defaults created
-configmap/cnpj-intel-runtime created
-pod/fundamentals-normal created
-pod/fundamentals-oom created
-job.batch/fundamentals-job created
-cronjob.batch/fundamentals-cronjob created
-Fundamentals applied to kind-cnpj-intel-5861; generated secret remains local and private.
-```
-
-O script faz um `kubectl apply` só, com `infra/fundamentals/namespace.yaml` — os quatro objetos moram no mesmo arquivo, e é daí que vêm as linhas `created`. O Secret é gerado localmente e não entra no repo.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl wait --for=condition=Ready pod/fundamentals-normal --timeout=60s
-pod/fundamentals-normal condition met
-$ kubectl wait --for=condition=Complete job/fundamentals-job --timeout=90s
-job.batch/fundamentals-job condition met
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get pods
-NAME                             READY   STATUS      RESTARTS   AGE
-fundamentals-job-mqs7f           0/1     Completed   0          5s
-fundamentals-normal              1/1     Running     0          5s
-fundamentals-oom                 0/1     OOMKilled   0          5h58m
-keda-signal-db-8bb7dcdcc-mmfqh   1/1     Running     0          5h57m
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl logs pod/fundamentals-normal
-(sem saída)
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get jobs
-NAME               STATUS     COMPLETIONS   DURATION   AGE
-fundamentals-job   Complete   1/1           5s         5s
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl logs job/fundamentals-job
-job-complete
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get cronjob fundamentals-cronjob
-NAME                   SCHEDULE       TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE   AGE
-fundamentals-cronjob   */15 * * * *   <none>     False     0        30s             9m43s
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get jobs
-NAME                            STATUS     COMPLETIONS   DURATION   AGE
-fundamentals-cronjob-29938215   Complete   1/1           4s         30s
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get pods
-NAME                                  READY   STATUS      RESTARTS   AGE
-fundamentals-cronjob-29938215-668v4   0/1     Completed   0          30s
-fundamentals-normal                   1/1     Running     0          9m43s
-fundamentals-oom                      0/1     OOMKilled   0          6h8m
-keda-signal-db-8bb7dcdcc-mmfqh        1/1     Running     0          6h7m
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl logs fundamentals-cronjob-29938215-668v4
-cronjob-ran
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl get job fundamentals-cronjob-29938215 -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}'
-CronJob/fundamentals-cronjob
-```
-
-O Job avulso tem `ttlSecondsAfterFinished: 300` e some em ~5 min; o Job filho do CronJob só nasce a cada 15 min; o Pod normal não imprime log — o log com conteúdo é o do Job e o do CronJob.
-
-O tempo até o Job filho nascer **NÃO CAPTURADO — corte dito no vídeo**: não foi cronometrado. O registro mostra o filho `fundamentals-cronjob-29938215` com `AGE 30s` enquanto o CronJob marcava `9m43s`, e o schedule é `*/15`.
-
-```bash
-bash scripts/kind-up.sh
-bash scripts/fundamentals-up.sh
-k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n cnpj-intel)
-"${k[@]}" get all
-"${k[@]}" get cronjob fundamentals-cronjob
-"${k[@]}" describe pod fundamentals-oom
-```
-
-**Na tela:** `kind create cluster` termina com `Thanks for using kind!`; dois nós `Ready` em `v1.37.0`; Job `Complete 1/1`; CronJob `*/15 * * * *`; pod de exercício com `Reason: OOMKilled` e `Exit Code: 137`. **Erro provável:** `node is not owned by this repo` = cluster de outra cópia; rode `scripts/down.sh` desta cópia. O OOM ainda em `ContainerCreating` = espere 10 s e repita o `describe`.
-
-## Aula 3.1 — Airflow no kind: helm, migração e UI
-
-```bash
-bash scripts/up.sh
-kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n airflow \
-  port-forward svc/cnpj-intel-5861-api-server 8080:8080
-```
-
-**Na tela:** `helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 …`, `STATUS: deployed`, Job de migração `Complete` com `Database migration done!`, **seis pods `Running`** (scheduler, dag-processor, api-server, triggerer, postgresql, statsd), os Jobs de migração e de criação de usuário `Completed` (o Helm os remove depois) e `HTTP 200` na raiz. O serviço é `api-server`, não `webserver`. **Erro provável:** migração em `CrashLoopBackOff` com `password authentication failed` = segredo com LF extra; `scripts/airflow-up.sh` monta a URI com `quote_from_bytes`. `8080` ocupada = `18081:8080`. `helm.airflow.apache.org` responde `000`; o repo é `https://airflow.apache.org`.
-
-## Aula 3.2 — DAGs vindo de um bundle Git local
-
-```bash
-head -n 4 infra/airflow/git-bundle-values.yaml
-kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n airflow \
-  logs deploy/cnpj-intel-5861-dag-processor -c dag-processor | grep 'DAG bundles loaded'
-```
-
-**Na tela:** o `kwargs` com `classpath`, `tracking_ref: main`, `subdir: dags`, `repo_url: file:///opt/course/dag-origin/repo.git`; no log, `DAG bundles loaded: cnpj-git` e `Connection not found but repo_url provided, continuing without Airflow connection … git_conn_id=None`. **Erro provável:** nenhum bundle carregado = `tracking_ref` diferente do branch (`git branch --show-current`); no kind, o caminho dentro do nó é `/opt/course/dag-origin/repo.git`, não o do host.
-
-## Aula 3.3 — imagem da pipeline e o hostPath
-
-```bash
-node=cnpj-intel-5861-worker
-docker exec "$node" install -d -o 50000 -g 0 -m 0750 /opt/course/cnpj-data
-docker cp .local/receita/git-bundle-demo-34 "$node:/opt/course/cnpj-data/demo"
-docker exec "$node" chown -R 50000:0 /opt/course/cnpj-data/demo
-bash scripts/airflow-cnpj-up.sh
-```
-
-**Na tela:** build `linux/amd64` com `uv export --locked` → `kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861` → upgrade do chart com `imagePullPolicy: Never` → o pod de task sobe com a imagem local (`Image: cnpj-intel-airflow:3.4.0`). A ordem é essa e funciona de primeira; nenhum passo da tela depende de erro aparecer. `/cnpj-data` no hostPath do worker é pré-requisito — os três primeiros comandos do bloco acima são obrigatórios.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ helm -n airflow list
-NAME           	NAMESPACE	REVISION	UPDATED                               	STATUS  	CHART         	APP VERSION
-cnpj-intel-5861	airflow  	8       	2026-12-03 07:03:51.02775005 -0300 -03	deployed	airflow-1.22.0	3.2.2
-```
-
-`CHART` é `airflow-1.22.0` e `APP VERSION 3.2.2` é metadado do chart; os pods rodam `apache/airflow:3.4.0` por override no values.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md) e [airflow-3.4.0.md](EVIDENCE/airflow-3.4.0.md).*
-
-```
-$ helm upgrade --install cnpj-intel-5861 apache-airflow/airflow --version 1.22.0 --namespace "$NS" --kubeconfig "$KCFG" --kube-context "$CTX" --values "$ROOT/infra/airflow/values.yaml" --values "$ROOT/infra/airflow/git-bundle-values.yaml" --hide-notes --wait --wait-for-jobs --timeout 10m
-Release "cnpj-intel-5861" does not exist. Installing it now.
-NAME: cnpj-intel-5861
-LAST DEPLOYED: Wed Dec  2 23:43:51 2026
-NAMESPACE: airflow
-STATUS: deployed
-REVISION: 1
-DESCRIPTION: Install complete
-TEST SUITE: None
-deployment "cnpj-intel-5861-api-server" successfully rolled out
-Airflow ready: http://127.0.0.1:18080 (NodePort 30080).
-$ kubectl -n airflow get pods
-NAME                                             READY   STATUS      RESTARTS      AGE
-cnpj-intel-5861-api-server-6c6bb6d5c4-49sh2      1/1     Running     0             104s
-cnpj-intel-5861-create-user-lk7cs                0/1     Completed   2 (59s ago)   103s
-cnpj-intel-5861-dag-processor-6f47f8bdbd-jqwhx   2/2     Running     0             104s
-cnpj-intel-5861-postgresql-0                     1/1     Running     0             103s
-cnpj-intel-5861-run-airflow-migrations-b8vcp     0/1     Completed   2 (60s ago)   103s
-cnpj-intel-5861-scheduler-7b8549584b-4mp5q       2/2     Running     0             104s
-cnpj-intel-5861-statsd-6559877895-5r69k          1/1     Running     0             104s
-cnpj-intel-5861-triggerer-0                      2/2     Running     0             103s
-```
-
-O comando acima é a linha do `scripts/airflow-up.sh` (as variáveis `$NS`, `$KCFG`, `$CTX` são do script); a saída é a do cold boot registrado em `airflow-3.4.0.md`.
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kubectl -n airflow get pods -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}' | sort -u
-apache/airflow:3.4.0
-apache/airflow:3.4.0 apache/airflow:3.4.0
-cnpj-intel-airflow:3.4.0
-docker.io/bitnamilegacy/postgresql@sha256:8a7826fa70627ffd2d90d60356be4e8978b051934aaf3e685bf363d550cec487
-quay.io/prometheus/statsd-exporter:v0.30.0
-```
-
-Imagem local chegando no nó:
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861
-Image: "cnpj-intel-airflow:3.4.0" with ID "sha256:cf9cdd6452e63b2cfd00dcd3e3f22b8a7007fcf68e62f8cd06c1abb03f3d56cb" not yet present on node "cnpj-intel-5861-worker", loading...
-Image: "cnpj-intel-airflow:3.4.0" with ID "sha256:cf9cdd6452e63b2cfd00dcd3e3f22b8a7007fcf68e62f8cd06c1abb03f3d56cb" not yet present on node "cnpj-intel-5861-control-plane", loading...
-```
-
-O `kind load` imprime "not yet present … loading…" mesmo quando a imagem já está no nó.
-
-Quem roda a nossa imagem e com que política — lido dos pods de um run:
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literal em [imagens-3.4.0.md](EVIDENCE/imagens-3.4.0.md).*
-
-```
-$ kubectl -n airflow get pods -l run_id=cnpj-git-full-20261203031320 -o custom-columns=TASK:.metadata.labels.task_id,IMAGE:.spec.containers[0].image,POLICY:.spec.containers[0].imagePullPolicy --no-headers | sort -u
-build_gold        cnpj-intel-airflow:3.4.0   Never
-build_mart        cnpj-intel-airflow:3.4.0   Never
-build_silver      cnpj-intel-airflow:3.4.0   Never
-source_archives   cnpj-intel-airflow:3.4.0   Never
-```
-
-Tamanho da imagem construída:
-
-```
-$ docker image inspect cnpj-intel-airflow:3.4.0 --format '{{.Os}}/{{.Architecture}} size={{.Size}}'
-linux/amd64 size=3276792325
-```
-
-O fim do `docker build` **NÃO CAPTURADO — corte dito no vídeo**: a saída do build não foi colada; o tamanho acima é a medição feita depois, no host. A linha `Image:` do `describe` de um pod de task também **NÃO CAPTURADO — corte dito no vídeo** (o registro guarda a coluna `IMAGE`/`POLICY` acima, não o `describe`).
-
-**Erro provável (não aparece na gravação):** imagem não carregada no nó → o `describe pod` mostra `Warning ErrImageNeverPull` e `Reason: ErrImageNeverPull`, com `Container image "cnpj-intel-airflow:0.0.0-probe" is not present with pull policy of Never`. Conserto: `kind load docker-image cnpj-intel-airflow:3.4.0 --name cnpj-intel-5861` e, no run seguinte, o pod de task sobe com `imagePullPolicy: Never` satisfeito — com `KubernetesExecutor` o pod de task é criado a cada task, não há Deployment de worker para reiniciar. Com `Never`, o kubelet diz `ErrImageNeverPull`, nunca `ImagePullBackOff`; a reprodução foi feita fora da tela, num namespace descartável (`errprobe`) com tag inexistente, e as duas capturas do `describe` estão em [imagem-sem-load.md](EVIDENCE/imagem-sem-load.md).
-
-**Decisão (03/12, Cadu):** a 3.3 grava sem o erro na tela; o `ErrImageNeverPull` fica só como erro provável.
-
-## Aula 3.4 — a DAG mapeada, um pod por task
-
-```bash
-k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n airflow)
-"${k[@]}" exec deploy/cnpj-intel-5861-scheduler -c scheduler -- airflow dags unpause cnpj_market
-"${k[@]}" exec deploy/cnpj-intel-5861-scheduler -c scheduler -- airflow dags trigger cnpj_market \
-  --conf '{"month":"2026-11","mode":"demo"}'
-"${k[@]}" get pods -l dag_id=cnpj_market,kubernetes_executor=True -w
-```
-
-**Na tela:** oito pods (`source_archives`, cinco `build_silver` mapeadas, `build_gold`, `build_mart`) em `Completed`, run `success` em **52 s**; gold `rows=384 unmatched=0 conflicts=0` e mart `rows=310`. **Erro provável:** menos pods que o esperado = `mode=full` sem os 23 arquivos; `max_active_tis_per_dag=1` faz a silver rodar em série, então não espere oito pods simultâneos. Run parado em `queued` = executor sem permissão de criar pods; confira `allowPodLaunching`.
-
-O que sobra depois do run, e o log de uma task com texto do projeto:
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103; literais em [saidas-literal.md](EVIDENCE/saidas-literal.md) e [airflow-cnpj.md](EVIDENCE/airflow-cnpj.md).*
-
-```
-$ kubectl -n airflow get pods -l run_id=cnpj-git-demo-20261203025231
-NAME                                   READY   STATUS      RESTARTS   AGE
-cnpj-market-build-gold-3o2hmwj3        0/1     Completed   0          24m
-cnpj-market-build-mart-kwspl67w        0/1     Completed   0          24m
-cnpj-market-build-silver-5v3fj8nj      0/1     Completed   0          25m
-cnpj-market-build-silver-nuff7wxq      0/1     Completed   0          25m
-cnpj-market-build-silver-r1rpsfrr      0/1     Completed   0          24m
-cnpj-market-build-silver-sb04kp0a      0/1     Completed   0          24m
-cnpj-market-build-silver-uwhcxrpd      0/1     Completed   0          25m
-cnpj-market-source-archives-gjlrv2wz   0/1     Completed   0          25m
-
-$ kubectl -n airflow logs cnpj-market-build-gold-<pod> -c base | grep 'Returned value'
-Done. Returned value was: {'file': '/cnpj-data/demo/gold/month=2026-11/establishments.parquet', 'rows': 384, 'unmatched': 0, 'conflicts': 0, 'seconds': 0.032, 'bytes': 21404}
-```
-
-Os oito pods ficam no namespace depois do run (`delete_worker_pods=False`). No modo demo o pico simultâneo é **1 pod** — a silver é serial; no mês completo o pico medido foi 2 ([errata](EVIDENCE/escala-3.4.0-errata.md)).
-
-Onde mora o `src/` quando a task roda:
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ grep -n 'COPY\|no-emit-project' Dockerfile
-6:COPY pyproject.toml uv.lock ./
-8:    && uv export --locked --no-dev --no-emit-project --output-file /tmp/requirements.txt \
-```
-
-*Verificado por execução em 03/12 10:03–10:16 UTC, cluster kind-cnpj-intel-5861, HEAD bbe4103.*
-
-```
-$ grep -n 'mountPath\|mount_path' infra/airflow/values.yaml infra/airflow/git-bundle-values.yaml dags/cnpj_market.py
-infra/airflow/values.yaml:60:  mountPath: /opt/airflow/dags
-infra/airflow/values.yaml:70:    mountPath: /opt/airflow/dags
-infra/airflow/git-bundle-values.yaml:20:    mountPath: /opt/course/dag-origin/repo.git
-dags/cnpj_market.py:43:                    volume_mounts=[k8s.V1VolumeMount(name="cnpj-data", mount_path="/cnpj-data")],
-```
-
-A imagem copia só `pyproject.toml` e `uv.lock`; o `src/` chega pelo clone do `GitDagBundle` em `/tmp/airflow/dag_bundles/cnpj-git/versions/<sha>/src`, e o DAG aponta `Path(__file__).parent.parent / "src"` — o código mora no bundle, não na imagem e não em volume.
-
-## Aula 3.5 — escala: o mês completo no kind
-
-```bash
-"${k[@]}" exec deploy/cnpj-intel-5861-scheduler -c scheduler -- airflow dags trigger cnpj_market \
-  --conf '{"month":"2026-11","mode":"full"}'
-"${k[@]}" get pods -l dag_id=cnpj_market,kubernetes_executor=True -w
-```
-
-**Não roda ao vivo — o corte é declarado em voz alta.** O mês completo não é executado na gravação: a prova é a medição já registrada em 03/12 no kind ([escala-3.4.0.md](EVIDENCE/escala-3.4.0.md)), no run `cnpj-git-full-20261203031320`: `state=success` em **589 s**, gold `74373417` (`unmatched=0`, `conflicts=51`) e mart `551947`. Foram **26 pods** no total (`1 source + 23 silver + gold + mart`; 25 `Succeeded` e 1 ainda `Running` no instante do snapshot, com `exit=0`), mas a silver é **serial** — `max_active_tis_per_dag=1` — e o pico simultâneo medido foi **2 pods**, o gold sobre o último silver. Disco: 32,3 GB em repouso e **40,5 GB de pico** com o spill do DuckDB. **Erro provável:** pod `Evicted` ou `OOMKilled` em gold = limite de 4 GiB apertado para o mês; o pico `memory.peak` encosta no teto por page cache. Disco cheio no meio do gold = limpe `full/tmp` e libere espaço; o spill some ao fechar a conexão.
-
-Repetir o mês completo no kind para provar idempotência segue **NÃO VERIFICADO**; o que está provado é a paridade entre desktop e pods sobre a mesma entrada ([errata](EVIDENCE/escala-3.4.0-errata.md)).
-
-## Aula 3.6 — testes, versão do bundle e reprodutibilidade
-
-```bash
-make check
-git rev-parse HEAD
-"${k[@]}" logs "$("${k[@]}" get pods -l dag_id=cnpj_market,task_id=build_gold -o jsonpath='{.items[0].metadata.name}')" -c base \
-  | grep 'Filling up the DagBag'
-```
-
-**Na tela:** `13 passed`, Ruff e `ty` limpos, `uv lock --check` resolvido; o `Filling up the DagBag` aponta para `…/versions/<sha>/dags/cnpj_market.py` com o **mesmo `<sha>`** do `HEAD`. **Erro provável:** sha do bundle atrás do HEAD = você commitou depois do último parse; rode `bash scripts/airflow-git-bundle-up.sh` e `kubectl -n airflow rollout restart deploy/cnpj-intel-5861-dag-processor`, senão a tela mente sobre o código executado.
-
-## Aula 4.1 — a fila PostgreSQL e o consumidor
-
-```bash
-bash scripts/fundamentals-up.sh
-bash scripts/keda-up.sh
-kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n cnpj-intel get deploy,pods
-```
-
-Saída registrada em [keda.md](EVIDENCE/keda.md):
-
-```text
-$ bash scripts/keda-up.sh
-Release "keda" does not exist. Installing it now.
-NAME: keda
-LAST DEPLOYED: Wed Dec  2 22:00:32 2026
-NAMESPACE: keda
-STATUS: deployed
-REVISION: 1
-DESCRIPTION: Install complete
-TEST SUITE: None
-[notas do chart omitidas]
-deployment "keda-operator" successfully rolled out
-configmap/keda-signal-db-init created
-service/keda-signal-db created
-deployment.apps/keda-signal-db created
-deployment.apps/keda-signal-worker created
-triggerauthentication.keda.sh/keda-signal-db-auth created
-scaledobject.keda.sh/keda-signal-worker created
-Waiting for deployment "keda-signal-db" rollout to finish: 0 of 1 updated replicas are available...
-deployment "keda-signal-db" successfully rolled out
-KEDA 2.17.2 and PostgreSQL-backed synthetic scaler applied to kind-cnpj-intel-5861.
-exit=0
-```
-
-**Na tela:** `keda-signal-db` `Running`, `keda-signal-worker` em `0/0` (zero réplicas em repouso), tabela `validation_jobs` vazia. **Erro provável:** worker em `CrashLoopBackOff` com `password authentication failed` = LF no arquivo de senha; o manifesto remove o LF e recria o `PGPASSWORD`. Namespace `cnpj-intel` sem quota = rode `fundamentals-up.sh` antes.
-
-## Aula 4.2 — 0 → 2 → 0
-
-```bash
-bash scripts/keda-smoke.sh
-```
-
-Saída registrada em [keda.md](EVIDENCE/keda.md):
-
-```text
-$ bash scripts/keda-smoke.sh
-PostgreSQL active-row count: 0
-scaledobject.keda.sh/keda-signal-worker condition met
-worker replicas: desired=0 actual=0 ready=0
-
---- initial metric and HPA ---
-NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE    FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
-keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     True    Unknown   Unknown    Unknown   postgresql   keda-signal-db-auth   44s
-NAME                          REFERENCE                       TARGETS             MINPODS   MAXPODS   REPLICAS   AGE
-keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   <unknown>/1 (avg)   1         2         0          0s
-s0-postgresql target=1 current=
-
-$ kubectl get pods -w -l app.kubernetes.io/name=keda-signal-worker
-PostgreSQL active-row count: 2
-NAME                                  READY   STATUS    RESTARTS   AGE
-keda-signal-worker-5679cbbc68-fwzzz   0/1     Pending   0          0s
-keda-signal-worker-5679cbbc68-fwzzz   0/1     Pending   0          0s
-keda-signal-worker-5679cbbc68-fwzzz   0/1     ContainerCreating   0          0s
-keda-signal-worker-5679cbbc68-fwzzz   0/1     ContainerCreating   0          1s
-keda-signal-worker-5679cbbc68-fwzzz   1/1     Running             0          1s
-keda-signal-worker-5679cbbc68-bcqnf   0/1     Pending             0          0s
-keda-signal-worker-5679cbbc68-bcqnf   0/1     Pending             0          0s
-keda-signal-worker-5679cbbc68-bcqnf   0/1     ContainerCreating   0          0s
-keda-signal-worker-5679cbbc68-bcqnf   0/1     ContainerCreating   0          1s
-keda-signal-worker-5679cbbc68-bcqnf   1/1     Running             0          1s
-worker replicas: desired=2 actual=2 ready=2
-
---- active synthetic metric (expected 2 replicas) ---
-NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE    FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
-keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     False   Unknown   False      Unknown   postgresql   keda-signal-db-auth   60s
-NAME                          REFERENCE                       TARGETS     MINPODS   MAXPODS   REPLICAS   AGE
-keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   2/1 (avg)   1         2         1          16s
-s0-postgresql target=1 current=2
-PostgreSQL active-row count: 0
-keda-signal-worker-5679cbbc68-bcqnf   1/1     Terminating         0          10s
-keda-signal-worker-5679cbbc68-fwzzz   1/1     Terminating         0          20s
-keda-signal-worker-5679cbbc68-bcqnf   1/1     Terminating         0          10s
-keda-signal-worker-5679cbbc68-fwzzz   1/1     Terminating         0          20s
-worker replicas: desired=0 actual=0 ready=0
-
---- quiet synthetic metric (expected 0 replicas) ---
-NAME                 SCALETARGETKIND      SCALETARGETNAME      MIN   MAX   READY   ACTIVE   FALLBACK   PAUSED    TRIGGERS     AUTHENTICATIONS       AGE
-keda-signal-worker   apps/v1.Deployment   keda-signal-worker   0     2     True    False    False      Unknown   postgresql   keda-signal-db-auth   70s
-NAME                          REFERENCE                       TARGETS     MINPODS   MAXPODS   REPLICAS   AGE
-keda-hpa-keda-signal-worker   Deployment/keda-signal-worker   2/1 (avg)   1         2         1          26s
-s0-postgresql target=1 current=2
-KEDA PostgreSQL metric smoke passed: 0 -> 2 -> 0 ready workers.
-exit=0
-```
-
-O manifesto do alvo, como está no repo (`infra/keda/workloads.yaml`):
-
-```yaml
-apiVersion: keda.sh/v1alpha1
-kind: ScaledObject
-metadata:
-  name: keda-signal-worker
-  namespace: cnpj-intel
-spec:
-  scaleTargetRef:
-    name: keda-signal-worker
-  pollingInterval: 5
-  cooldownPeriod: 10
-  minReplicaCount: 0
-  maxReplicaCount: 2
-```
-
-`kubectl get scaledobject` e `kubectl get hpa` estão no bloco acima. `kubectl top pods` **NÃO CAPTURADO — corte dito no vídeo**: não há leitura de `top` no registro de EVIDENCE para os workers do KEDA.
-
-**Na tela:** `worker replicas: desired=0 actual=0 ready=0` → `desired=2 actual=2 ready=2` → `0/0` de novo; duas linhas `done` com consumidores diferentes e `KEDA PostgreSQL job smoke passed`. **Erro provável:** um consumidor some antes de gravar `done` = estabilização curta; mantenha `scaleDown.stabilizationWindowSeconds: 60`. Não apague job em execução para forçar a volta a zero.
-
-## Aula 4.3 — limites da demonstração
-
-Não é passo de tela; é o que dizer se perguntarem. O KEDA escala **o Deployment do laboratório**, não workers do Airflow KubernetesExecutor (que não existem aqui). A fila não tem lease nem retry: pod morto no meio deixa o job preso em `running` e o alvo fica em 1 réplica. O checksum é de metadados (nome + bytes), não abre o ZIP, e a pausa de 32 s é artificial. O HPA pode mostrar uma amostra atrasada depois que as réplicas caem.
+# Guia Prático do Curso — CNPJ Intel
+
+> **Curso:** Engenharia de Dados: Orquestração em Escala com Kubernetes  
+> **Escopo:** Guia passo a passo unificado para **Linux** e **Windows (WSL2 + Docker Desktop)** cobrindo todas as 6 aulas.  
+> **Regra de isolamento:** Todos os comandos de cluster usam o kubeconfig isolado em `.local/k3d/kubeconfig` (contexto `k3d-cnpj-intel`) — o seu `~/.kube/config` global nunca é alterado.
 
 ---
 
-## Aula 5 — Prometheus e Grafana: o número produzido pelo DAG
+## Mapa Rápido de Acesso Local
 
-Prometheus `2.55.1`; Grafana `11.6.0` (chart `8.11.3`). Depois do run de `cnpj_market`:
+Quando o laboratório estiver no ar (`uv run cnpj-lab up --modules all` ou módulos específicos), o `ServiceLB` do `k3d` expõe os serviços diretamente em `127.0.0.1` (sem `kubectl port-forward` manual):
 
-```bash
-bash scripts/observability-up.sh
-kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n monitoring get pods
-bash scripts/observability-smoke.sh 384
-kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861 -n monitoring \
-  port-forward svc/grafana 13000:80
-```
+| Serviço | URL / Endpoint | Credenciais / Observações |
+|---|---|---|
+| **Airflow 3 UI / API** | `http://127.0.0.1:18080` | Usuário `admin`; senha em `.local/secrets/airflow-admin-password` |
+| **WhoDB (SQL UI)** | `http://127.0.0.1:18081` | Perfis pré-carregados: `warehouse`, `airflow`, `keda_queue` |
+| **Grafana** | `http://127.0.0.1:13000/d/cnpj-demo` | Usuário `admin`; senha em `.local/secrets/grafana-admin-password`. Também `/d/airflow-health` e `/d/kubernetes-health` |
+| **Prometheus** | `http://127.0.0.1:19090` | Métricas StatsD, `kube-state-metrics` e kubelet; regras de alerta de CNPJ, Airflow e Kubernetes |
+| **Registry OCI local** | `127.0.0.1:5111` | Espelho interno dentro do `k3s`: `k3d-cnpj-registry.localhost:5000` |
+| **PostgreSQL interno** | `postgres.data.svc.cluster.local:5432` | Bancos isolados: `airflow`, `warehouse`, `keda_queue` |
 
-Saída registrada em [observabilidade.md](EVIDENCE/observabilidade.md):
-
-```text
-$ bash scripts/observability-smoke.sh
-Prometheus API query up: job=prometheus value=1
-Grafana datasource API: uid=prometheus type=prometheus access=proxy
-Grafana datasource proxy query up: job=prometheus value=1 (live Prometheus response)
-exit=0
-
-$ bash scripts/observability-smoke.sh 384
-job.batch/cnpj-mart-smoke-1796267313 condition met
-emitted calculated mart establishments=384 file_mtime=1796266411.5783343
-$ GET /api/v1/query?query=cnpj_pipeline_mart_estabelecimentos
-{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"cnpj_pipeline_mart_estabelecimentos","instance":"cnpj-intel-5861-statsd.airflow.svc:9102","job":"airflow-statsd"},"value":[1796267319.183,"384"]}]}}
-Grafana datasource authenticated: Prometheus
-Grafana dashboard API: cnpj-demo
-Grafana datasource proxy: 384
-$ GET /api/v1/alerts (firing rule)
-{"labels": {"alertname": "CnpjDemoVolumeAcimaDoLimiar", "instance": "cnpj-intel-5861-statsd.airflow.svc:9102", "job": "airflow-statsd", "severity": "warning"}, "annotations": {"description": "Exercise threshold (300), not a production threshold.", "summary": "CNPJ demo volume above exercise threshold"}, "state": "firing", "activeAt": "2026-12-03T03:07:23.507323907Z", "value": "3.84e+02"}
-$ tail -1 .local/alerts/alertas.log
-2026-12-03T00:08:39-03:00 CnpjDemoVolumeAcimaDoLimiar firing value=384 threshold=300 (exercise threshold, not production)
-```
-
-E o scrape do alvo que publica o número, lido em 03/12 14:52 UTC — `up{job="prometheus"}` acima é self-scrape e não provava isto:
-
-```text
-$ curl -s localhost:9102/metrics | grep cnpj_pipeline_mart_estabelecimentos | head -3
-# HELP cnpj_pipeline_mart_estabelecimentos Metric autogenerated by statsd_exporter.
-# TYPE cnpj_pipeline_mart_estabelecimentos gauge
-cnpj_pipeline_mart_estabelecimentos 384
-$ GET /api/v1/query?query=up{job="airflow-statsd"}
-{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","instance":"cnpj-intel-5861-statsd.airflow.svc:9102","job":"airflow-statsd"},"value":[1796309579.486,"1"]}]}}
-$ GET /api/v1/targets (airflow-statsd)
-airflow-statsd http://cnpj-intel-5861-statsd.airflow.svc:9102/metrics up
-```
-
-Na tela: Prometheus e Grafana `Running`; no dashboard `http://127.0.0.1:13000/d/cnpj-demo/cnpj-demo`, **384** estabelecimentos no mart de `2026-11`. Use `admin` e a senha gerada em `.local/observability/grafana-admin-password`; não mostre o arquivo na gravação. Se `13000:3000` falhar, encaminhe para **80**, porta do Service. Se o painel estiver vazio, confirme que o mart do DAG existe e que `/api/v1/query` retorna `cnpj_pipeline_mart_estabelecimentos`; `up=1` não prova o resultado. [Frame e saídas](EVIDENCE/observabilidade.md).
-
-**Aula 5.2:** no mesmo smoke, a regra `cnpj_pipeline_mart_estabelecimentos > 300` dispara. Mostre `tail -1 .local/alerts/alertas.log` com `firing value=384 threshold=300`. O limiar é didático; não há destino de e-mail ou Slack. `on_failure_callback` não entra na gravação — nada de task vermelha de propósito nem prova de falha no kind, e o corte é dito em voz alta em vídeo (decisão de 03/12).
-
-## Aula 6 — Argo CD e Argo Workflows: manifesto aplicado + prova curta
-
-Argo CD **v3.6.4** e Argo Workflows **v4.1.7**, pelos manifests fixados por SHA em `scripts/argo-up.sh` — **não é chart Helm**.
+Você pode listar URLs, pods, consumo e caminhos das senhas a qualquer momento com:
 
 ```bash
-bash scripts/argo-up.sh
-bash scripts/argo-smoke.sh
+uv run cnpj-lab status
+# Para imprimir também os valores das senhas locais:
+uv run cnpj-lab status --show-passwords
 ```
 
-**Na tela:**
+---
 
-```text
-Argo CD v3.6.4 and Argo Workflows v4.1.7 installed and Ready in kind-cnpj-intel-5861.
-BusyBox pinned OCI index includes linux/amd64 and linux/arm64
-Argo CD API healthy (version v3.6.4); no Git repo configured and no sync performed.
-Created Workflow argo-smoke-t9l8h
-Workflow argo-smoke-t9l8h phase=Succeeded; output: argo-workflows-local-proof: ok
-```
+## Setup Paralelo: Linux e Windows (WSL2 + Docker Desktop)
 
-O sync de Application é passo separado, na 6.2; a execução real está em [argo-sync.md](EVIDENCE/argo-sync.md).
+Toda a automação local do projeto passa pela CLI Python **`cnpj-lab`** (via `uv`), garantindo comportamento idêntico entre Linux e Windows/WSL2.
 
-Sete pods do Argo CD e dois do Workflows em `Running`, lidos em 03/12 14:52 UTC com o cluster do curso de pé:
+### Pré-requisitos
 
-```text
-$ kubectl -n argocd get pods
-NAME                                                READY   STATUS    RESTARTS   AGE
-argocd-application-controller-0                     1/1     Running   0          9h
-argocd-applicationset-controller-84955b6657-knhc5   1/1     Running   0          9h
-argocd-dex-server-867b98c584-7bnwr                  1/1     Running   0          9h
-argocd-notifications-controller-67868999-rhjl8      1/1     Running   0          9h
-argocd-redis-7b9f7b78dd-xxvbq                       1/1     Running   0          9h
-argocd-repo-server-c7577d44-jlbg8                   1/1     Running   0          9h
-argocd-server-854cd5596c-x5nz2                      1/1     Running   0          9h
-$ kubectl -n argo get pods
-NAME                                  READY   STATUS    RESTARTS   AGE
-argo-server-56df8bd796-njv82          1/1     Running   0          9h
-workflow-controller-6b75c6cc5-ms2qv   1/1     Running   0          9h
-```
+| Ferramenta | Versão / Observação | Obrigatória |
+|---|---|---|
+| **`uv`** | Gerenciador Python (`requires-python >=3.13,<3.14`) | Sim |
+| **Docker** | Docker Engine (Linux) ou Docker Desktop com backend **WSL2** (Windows) | Sim |
+| **`k3d`** | **`v5.9.0`** | Sim |
+| **`kubectl`** | Cliente Kubernetes compatível com `v1.37` | Sim |
+| **`helm`** | Helm v3/v4 | Sim |
+| **`git`** | Git CLI | Sim |
+| **`kubeconform`** | Validação estrita de manifestos Kubernetes (`v0.6.7` no CI) | Opcional |
+| **`dbt` (dbt Fusion)** | **`2.0.0-preview.175`** em `~/.local/bin/dbt` (usado localmente em `dbt parse`) | Opcional |
 
-O Workflow da prova, registrado em 03/12 05:09; o objeto não existe mais no cluster (a leitura de agora devolve `No resources found in argo namespace`):
+### Passo 1 — Configurar o sistema operacional e instalar binários
 
-```text
-$ kubectl -n argo get workflow (03/12 05:09)
-NAME               PHASE       STARTED                FINISHED
-argo-smoke-t9l8h   Succeeded   2026-12-03T05:09:51Z   2026-12-03T05:10:01Z
-```
+#### Opção A: Linux nativo
 
-## Aula 6.2 — um sync de verdade, com Application
+1. Instale `uv`, Docker Engine (com seu usuário no grupo `docker`), `kubectl` e `helm`.
+2. Instale o **`k3d` v5.9.0** pelo script oficial:
+   ```bash
+   curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.9.0 bash
+   ```
+3. (Opcional) Instale o **dbt Fusion `2.0.0-preview.175`** em `~/.local/bin/dbt`:
+   ```bash
+   curl -fsSL https://public.cdn.getdbt.com/fs/install/install.sh | bash -s -- --update --version 2.0.0-preview.175
+   export PATH="$HOME/.local/bin:$PATH"
+   dbt --version
+   ```
+4. Ajuste os limites de `inotify` caso o `preflight` aponte `max_user_instances <= 128` (comum ao rodar múltiplos pods no `k3s`):
+   ```bash
+   sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+   ```
+5. Clone o repositório e entre na pasta:
+   ```bash
+   git clone https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes.git
+   cd orquestracao-em-escala-com-kubernetes
+   ```
 
-O `argo-smoke.sh` não sincroniza app. Para a prova de sync, o repo-server monta o **mesmo bare Git local** do bundle e uma `Application` aponta para `infra/argo/demo`:
+#### Opção B: Windows (WSL2 + Docker Desktop)
+
+1. **Docker Desktop:** Ative o backend **WSL 2 based engine** e habilite a integração com a sua distribuição Ubuntu/Linux em *Settings → Resources → WSL Integration*.
+2. **Alocação de memória no `%UserProfile%\.wslconfig`:** Crie ou edite o arquivo no Windows (`C:\Users\<seu-usuario>\.wslconfig`) para garantir pelo menos 6 GiB disponíveis para o daemon Docker (o recomendado para rodar toda a stack é 8 GB):
+   ```ini
+   [wsl2]
+   memory=8GB
+   processors=4
+   ```
+   Depois de editar, reinicie o WSL no PowerShell com `wsl --shutdown` e abra o terminal WSL2 novamente.
+3. **Clone no filesystem `ext4` nativo do WSL2 (OBRIGATÓRIO):**
+   - Clone sempre dentro do Linux no WSL2, por exemplo em `~/work/orquestracao-em-escala-com-kubernetes`.
+   - **NUNCA** clone em `/mnt/c/...`: o driver DrvFs/9p do Windows quebra permissões `chmod 600` (exigidas por `.local/k3d/kubeconfig` e `.local/secrets/*`) e degrada drasticamente o I/O do Docker e do PostgreSQL.
+   - O arquivo `.gitattributes` do repositório já garante `eol=lf` para Python, YAML, SQL, Markdown e `Dockerfile`.
+4. **Binários Linux dentro do WSL2 (evite `.exe` do Windows no `$PATH`):**
+   - Se você instalou ferramentas no Windows (ex.: `winget install k3d-io.k3d` ou `scoop install k3d`), garanta que dentro do terminal WSL2 os comandos `docker`, `kubectl`, `helm` e `k3d` resolvam para **binários Linux** em `/usr/local/bin` ou `~/.local/bin` antes do `$PATH` herdado do Windows.
+   - O comando `cnpj-lab preflight` bloqueia explicitamente qualquer executável terminado em `.exe` via interop do WSL.
+   - Dentro do WSL2, instale os binários Linux (`uv`, `kubectl`, `helm`, `k3d v5.9.0` e opcionalmente `dbt Fusion 2.0.0-preview.175`):
+     ```bash
+     curl -LsSf https://astral.sh/uv/install.sh | sh
+     curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.9.0 bash
+     curl -fsSL https://public.cdn.getdbt.com/fs/install/install.sh | bash -s -- --update --version 2.0.0-preview.175
+     ```
+5. **Ajuste de `inotify` no WSL2** (se necessário):
+   ```bash
+   sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+   ```
+
+### Passo 2 — Sincronizar dependências e validar o ambiente
+
+Da raiz do repositório (tanto no Linux quanto dentro do terminal WSL2):
 
 ```bash
-k=(kubectl --kubeconfig "$PWD/.local/kind/kubeconfig" --context kind-cnpj-intel-5861)
-"${k[@]}" -n argocd patch deploy argocd-repo-server --type=json -p '[{"op":"add","path":"/spec/template/spec/volumes/-","value":{"name":"local-git","hostPath":{"path":"/opt/course/dag-origin/repo.git","type":"Directory"}}},{"op":"add","path":"/spec/template/spec/containers/0/volumeMounts/-","value":{"name":"local-git","mountPath":"/opt/course/dag-origin/repo.git","readOnly":true}}]'
-"${k[@]}" -n argocd apply -f - <<'YAML'
-apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata: {name: argo-demo, namespace: argocd}
-spec:
-  project: default
-  source: {repoURL: 'file:///opt/course/dag-origin/repo.git', targetRevision: main, path: infra/argo/demo}
-  destination: {server: https://kubernetes.default.svc, namespace: argo-demo}
-  syncPolicy: {syncOptions: [CreateNamespace=true], automated: {prune: false, selfHeal: false}}
-YAML
-"${k[@]}" -n argocd annotate application argo-demo argocd.argoproj.io/refresh=normal --overwrite
-"${k[@]}" -n argocd get application argo-demo -o custom-columns=NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status,REVISION:.status.sync.revision,PHASE:.status.operationState.phase
+uv sync --locked --all-groups
+uv run cnpj-lab preflight
 ```
 
-Se você acabou de rodar `scripts/airflow-git-bundle-up.sh`, reinicie o repo-server **antes** do sync: o bare é recriado com outro inode e o hostPath do pod continua preso ao diretório antigo.
+O `preflight` valida filesystem nativo (sem `/mnt/`), binários (`docker`, `k3d`, `kubectl`, `helm`, `git`, mais opcionais `kubeconform` e `dbt`), alcance e memória do daemon Docker, arquitetura (`amd64`/`arm64`), `inotify` e disponibilidade das portas locais (`18080`, `18081`, `13000`, `19090`, `5111`).
 
-```bash
-"${k[@]}" -n argocd rollout restart deploy/argocd-repo-server
-```
-
-**Na tela:**
+Resultado real verificado:
 
 ```text
-$ kubectl -n argocd get application argo-demo -o jsonpath='{.status.sync.status}{" "}{.status.health.status}{" "}{.status.sync.revision}{" "}{.status.operationState.phase}'
-Synced Healthy <sha> Succeeded
-$ git rev-parse HEAD
-<sha>
+Summary: 17 ok, 0 warn, 0 fail
 ```
 
-Os dois SHAs são iguais, e o literal medido no ciclo de 03/12 está em [argo-sync.md](EVIDENCE/argo-sync.md): o guia não fixa SHA porque nenhum commit contém o próprio hash, e um commit novo só para gravar o literal desalinharia o `REVISION` de novo. Commit novo depois disso exige repetir a ordem — commit, `airflow-git-bundle-up.sh`, `rollout restart` do repo-server, `refresh`. O que a Application criou no cluster: `kubectl -n argo-demo get configmap argo-demo-proof -o jsonpath='{.metadata.namespace}/{.data.created-by}'` → `argo-demo/argocd-application`.
+Se desejar saída estruturada para scripts ou diagnóstico rápido, use `uv run cnpj-lab preflight --json`.
 
-**Erro provável:** `ComparisonError … app path does not exist` = o arquivo do caminho ainda não está commitado no bare (Argo lê Git, não o diretório de trabalho); commite, rode `scripts/airflow-git-bundle-up.sh` e anote `argocd.argoproj.io/refresh=normal`. `repository not found` = o bare foi recriado e o hostPath do repo-server ficou preso ao inode antigo: o `Application` fica `SYNC=Unknown` com `ComparisonError … failed to list refs: repository not found` e, dentro do pod, `ls /opt/course/dag-origin/repo.git` volta vazio enquanto o nó tem o repositório inteiro; reinicie o repo-server (comando acima) e repita o `refresh`. `file://` recusado = o hostPath do bare não está montado no repo-server; refaça o patch e espere o rollout. Workflow falhando com `workflowtaskresults … forbidden` = RBAC namespaced de `infra/argo/executor-rbac.yaml` e a ServiceAccount `course-workflow-executor`. `kubeconform` ausente = inclua `$HOME/.local/bin` no `PATH`.
+---
 
-Sem instalação de produção nem deploy externo: o Argo fica como manifesto aplicado e prova curta, não workload ocioso. Depois de gravar, `kubectl -n argocd delete application argo-demo` e `kubectl delete ns argo-demo` removem só a demo.
+## Aula 1 — Do script monolítico à orquestração em containers
+
+Nesta aula você sai da execução Python local de ingestão para uma imagem OCI reprodutível publicada em registry local e executada no cluster `k3d`.
+
+### 1.1 Ingestão local streaming com `cnpj-intel`
+
+O pacote `src/cnpj_intel/` implementa duas origens: `demo` (100% offline/determinística) e `receita` (download streaming WebDAV da Receita Federal via `httpx`).
+
+1. **Gerar os 9 ZIPs determinísticos de demonstração** (formato oficial `latin-1` separado por `;`, com **2.000 estabelecimentos** e **1.002 registros de empresas**):
+   ```bash
+   uv run cnpj-intel seed-demo --month 2026-11
+   ```
+   Os arquivos são gravados em `.local/cnpj-data/demo/raw/2026-11`: `Cnaes.zip`, `Municipios.zip`, `Naturezas.zip`, `Empresas0.zip`, `Empresas1.zip`, `Estabelecimentos0.zip` a `Estabelecimentos3.zip`.
+
+2. **Descobrir os arquivos disponíveis para a competência:**
+   ```bash
+   uv run cnpj-intel discover --month 2026-11 --mode demo
+   ```
+
+3. **Entender a ingestão segura (`src/cnpj_intel/ingest.py`):**
+   - Valida que cada ZIP possui exatamente um membro seguro (sem path traversal) e verifica tamanho e **CRC-32** em streaming (`_CrcVerifiedStream`), sem extrair arquivos gigantes em disco.
+   - Faz **projeção estrita sem PII** (`RAW_TABLE_COLUMNS` em `src/cnpj_intel/db.py`), descartando razão social, nome fantasia, endereço, telefone, fax e e-mail antes mesmo de gravar no banco.
+   - Em caso de linha malformada, `CsvParseError` omite o conteúdo da linha para não vazar dados nos logs.
+   - Carrega via `COPY ... FROM STDIN` em `TEMP TABLE ... ON COMMIT DROP` dentro de transação atômica com `DELETE`/`INSERT` idempotente por `(compet_month, source_file)`.
+
+   Se quiser testar a CLI `load` diretamente contra um PostgreSQL acessível (por exemplo com `WAREHOUSE_DATABASE_URL` ou `--dsn`), use:
+   ```bash
+   uv run cnpj-intel load --month 2026-11 --mode demo --offline
+   uv run cnpj-intel status --month 2026-11
+   ```
+
+### 1.2 Empacotamento multi-stage (`Dockerfile`) e Registry OCI local
+
+O `Dockerfile` combina três estágios para gerar uma imagem enxuta e determinística:
+- **Estágio `uv-bin`:** copia o binário `uv` de `ghcr.io/astral-sh/uv:0.13.0`.
+- **Estágio `dbt-fusion-builder`:** instala o **`dbt-fusion 2.0.0-preview.175`** sobre `python:3.13-slim`.
+- **Imagem final:** parte de `apache/airflow:slim-3.4.0-python3.13`, instala as dependências travadas via `uv export --frozen --no-dev` + `apache-airflow[statsd]==3.4.0`, instala o pacote local `cnpj_intel`, copia o projeto `dbt/` e já pré-compila o `manifest.json` com `dbt parse --project-dir /opt/airflow/dbt --profiles-dir /opt/airflow/dbt`.
+
+Para subir o cluster `k3d`, criar o registry OCI local (`127.0.0.1:5111` no host / `k3d-cnpj-registry.localhost:5000` dentro do k3s), buildar/enviar a imagem e implantar o núcleo (`warehouse` + `airflow`), execute:
+
+```bash
+uv run cnpj-lab up --modules core
+```
+
+> **Dica:** Sempre que alterar código Python em `src/` ou modelos em `dbt/` e quiser apenas reconstruir e publicar a imagem sem recriar tudo do zero, rode `uv run cnpj-lab build-image`.
+
+---
+
+## Aula 2 — Fundamentos de Kubernetes para Engenharia de Dados
+
+Nesta aula você explora a anatomia do cluster, governança de namespaces, comportamento de memória (`OOMKilled`), cargas batch e banco stateful unificado.
+
+### 2.1 Cluster `k3d-cnpj-intel` e kubeconfig isolado
+
+O template `infra/k3d/cluster.yaml` cria o cluster `k3d-cnpj-intel` com:
+- **Imagem:** `rancher/k3s:v1.37.3-k3s1` (`1 server` + `1 agent`, `--disable=traefik`).
+- **Portas mapeadas no `loadbalancer`:** `18080`, `18081`, `13000`, `19090` (plus registry em `5111`).
+- **Volumes nos nós:** `./dags` montado em `/var/lib/cnpj-dags` e `.local/git-origin` montado em `/var/lib/cnpj-git`.
+- **Kubeconfig isolado:** salvo com permissão `0600` em `.local/k3d/kubeconfig`.
+
+Para facilitar os comandos `kubectl` nesta aula, você pode passar `--kubeconfig .local/k3d/kubeconfig` ou exportar na sessão atual do terminal:
+
+```bash
+export KUBECONFIG="$PWD/.local/k3d/kubeconfig"
+kubectl get nodes -o wide
+```
+
+### 2.2 Segurança, cotas e workloads em `cnpj-intel`
+
+Suba os módulos principais junto com os manifestos didáticos da Aula 2 (`infra/fundamentals/namespace.yaml`):
+
+```bash
+uv run cnpj-lab up --modules core,fundamentals
+```
+
+O manifesto `infra/fundamentals/namespace.yaml` cria no namespace `cnpj-intel`:
+- **`PodSecurity` `restricted`:** `pod-security.kubernetes.io/enforce: restricted` (todos os pods rodam sem root, sem escalonamento de privilégio, com `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]` e `seccompProfile: RuntimeDefault`).
+- **`ResourceQuota` (`cnpj-intel-budget`):** limita o namespace a `requests.cpu: "2"`, `requests.memory: 2Gi`, `limits.cpu: "4"`, `limits.memory: 4Gi`, `pods: "20"`, `persistentvolumeclaims: "2"`, `services: "8"`, `count/jobs.batch: "8"`, `count/cronjobs.batch: "4"`.
+- **`LimitRange` (`cnpj-intel-defaults`):** define padrões por container (`defaultRequest: 25m/32Mi`, `default: 250m/128Mi`, `min: 10m/16Mi`, `max: 1/512Mi`).
+- **`ConfigMap` (`cnpj-intel-runtime`) e `Secret` (`fundamentals-secret`):** o Secret é gerado localmente em `.local/secrets/fundamentals-token` e aplicado via `stdin` declarativo, sem expor o valor em argumentos de CLI.
+- **Pods e Jobs para comparação ao vivo:**
+  - `fundamentals-normal` (`Running`): `busybox:1.37.0` com `requests: 10m/16Mi` e `limits: 50m/32Mi`.
+  - `fundamentals-oom` (`OOMKilled`): `python:3.13-alpine` tentando alocar `96 MiB` (`bytearray(96*1024*1024)`) com `limits.memory: 48Mi`.
+  - `fundamentals-job` (`Completed`): `Job` com `backoffLimit: 0`, `activeDeadlineSeconds: 60` e `ttlSecondsAfterFinished: 300` (além de `fundamentals-cronjob` agendado a cada 15 minutos).
+
+Inspecione tudo com `kubectl`:
+
+```bash
+kubectl -n cnpj-intel get pods,jobs,cronjobs,configmaps,secrets,resourcequota,limitrange
+kubectl -n cnpj-intel describe pod fundamentals-oom
+kubectl -n cnpj-intel logs job/fundamentals-job
+kubectl top nodes
+kubectl top pods -A
+```
+
+### 2.3 PostgreSQL Unificado e WhoDB (`data` namespace)
+
+Em vez de subir um banco separado para cada ferramenta, os manifestos `infra/warehouse/namespace.yaml`, `infra/warehouse/postgres.yaml` e `infra/warehouse/whodb.yaml` mantêm um **PostgreSQL `17.6-alpine` único** (`postgres.data.svc.cluster.local:5432`) protegido por `PodSecurity restricted`, `PVC local-path 2Gi` (`postgres-data`) e estratégia `Recreate`.
+
+O `ConfigMap` `postgres-init` cria de forma idempotente **3 roles e bancos isolados**:
+1. **`airflow`:** metastore do Apache Airflow.
+2. **`warehouse`:** camadas `raw`, `staging`, `intermediate`, `marts` e `dbt_test__audit`.
+3. **`keda_queue`:** tabela `validation_jobs` consumida na Aula 6 pelo KEDA.
+
+Para explorar tabelas e rodar SQL pelo navegador sem instalar cliente local:
+- Acesse o **WhoDB `0.142.0`** em `http://127.0.0.1:18081`.
+- Os perfis **`warehouse`**, **`airflow`** e **`keda_queue`** já aparecem pré-carregados via Secret `whodb-profiles` (`WHODB_POSTGRES`).
+
+Para validar o módulo `warehouse` via CLI:
+
+```bash
+uv run cnpj-lab smoke --target warehouse
+```
+
+---
+
+## Aula 3 — Airflow 3 no Kubernetes e DAG Bundles
+
+Nesta aula você analisa o deploy do Apache Airflow `3.4.0` (`slim`) com Helm Chart `1.22.0` e experimenta a transição de `LocalDagBundle` para `GitDagBundle`.
+
+### 3.1 Arquitetura do Helm Chart `1.22.0` (`infra/airflow/values.yaml`)
+
+Principais configurações aplicadas por `cnpj-lab`:
+- **Executor:** `KubernetesExecutor` (`allowPodLaunching: true`, `allowJobLaunching: false`), criando um pod efêmero por task a partir do `pod_template_file.yaml` usando nossa imagem customizada (`k3d-cnpj-registry.localhost:5111/cnpj-intel-airflow`).
+- **Metastore externo:** `postgresql.enabled: false` e `data.metadataSecretName: airflow-metadata` conectando ao PostgreSQL unificado do namespace `data`.
+- **Autenticação (`SimpleAuthManager`):** o Secret `airflow-admin-auth` é montado em `/opt/airflow/secrets-ro` e copiado na inicialização do `api-server` para um `emptyDir` gravável em `/opt/airflow/secrets/simple-auth-passwords.json` (`chmod 600`), respeitando `readOnlyRootFilesystem` / `PodSecurity`.
+- **Perfis de recursos (`src/cnpj_intel/k8s.py`):**
+  - `LIGHT`: `requests 100m/256Mi`, `limits 500m/512Mi`
+  - `MEDIUM`: `requests 250m/512Mi`, `limits 1/1Gi`
+  - `HEAVY`: `requests 500m/1Gi`, `limits 2/2Gi`
+
+Para testar a saúde da API, zero erros de importação e um pod real do `KubernetesExecutor` via `synthetic_smoke`:
+
+```bash
+uv run cnpj-lab smoke --target airflow
+```
+
+Acesse a UI em `http://127.0.0.1:18080` com usuário `admin` e a senha de `.local/secrets/airflow-admin-password`.
+
+### 3.2 DAG Bundles: `LocalDagBundle` vs `GitDagBundle`
+
+No Airflow 3, o `dag-processor` substitui sidecars legados de `git-sync` por **DAG Bundles** configurados em `dagProcessor.dagBundleConfigList`, armazenados em `dag_bundle_storage_path: /opt/airflow/dag_bundles` (montado em `emptyDir` limitado a `1Gi` em `values.yaml`):
+
+1. **Modo padrão (`LocalDagBundle`):** definido em `infra/airflow/values.yaml` (`airflow.dag_processing.bundles.local.LocalDagBundle`), lendo `/opt/airflow/dags` diretamente do `hostPath` `/var/lib/cnpj-dags`. Ideal para iterar rápido nas DAGs durante o desenvolvimento.
+2. **Modo versionado (`GitDagBundle`):** definido no overlay `infra/airflow/values-git-bundle.yaml` (`airflow.providers.git.bundles.git.GitDagBundle`), apontando para o repositório bare local `file:///var/lib/cnpj-git/repo.git` na branch `main` (`subdir: dags`, `refresh_interval: 30` e `view_url_template` com link direto para o commit no GitHub).
+
+Ative o `GitDagBundle` sem precisar reconstruir a imagem Docker:
+
+```bash
+uv run cnpj-lab up --modules airflow --git-bundle --skip-build
+```
+
+Sempre que fizer um commit local em `main` e quiser publicar a nova versão das DAGs para o `GitDagBundle`:
+
+```bash
+uv run cnpj-lab sync-dags
+```
+
+Em seguida, dispare a DAG `git_bundle_smoke` pela UI do Airflow (`http://127.0.0.1:18080`) ou via `kubectl exec` no scheduler para comprovar que o código da DAG vem do bundle Git versionado enquanto o pacote `cnpj_intel` é importado da imagem OCI instalada no container.
+
+> **Regra de ouro (separe topologia de runtime):** **DAG Bundles versionam exclusivamente `dags/`** (a topologia e os parâmetros do fluxo). Já a biblioteca Python **`cnpj_intel`** e o projeto **`dbt/`** permanecem **imutáveis dentro da imagem OCI** (`cnpj-intel-airflow`), garantindo reprodutibilidade entre parser, scheduler e workers.
+
+---
+
+## Aula 4 — Pipeline CNPJ em Escala, dbt Fusion + Cosmos Watcher e Backfill Nativo
+
+Todas as **5 DAGs** do repositório (`dags/*.py`) usam 100% decorators do **Task SDK do Airflow 3** (`@dag`, `@task`, `@task.kubernetes`, `Asset`, `Param`):
+
+| DAG (`dag_id`) | Arquivo | Papel no curso |
+|---|---|---|
+| `synthetic_smoke` | `dags/synthetic_smoke.py` | Validação determinística do `KubernetesExecutor` |
+| `git_bundle_smoke` | `dags/git_bundle_smoke.py` | Prova do `GitDagBundle` + import de `cnpj_intel` da imagem |
+| `cnpj_pipeline` | `dags/cnpj_pipeline.py` | Ingestão paralela + dbt Fusion (Cosmos Watcher) + `Asset` + Backfill |
+| `cnpj_mart_metrics` | `dags/cnpj_mart_metrics.py` | Agendada por `Asset`; emite gauges UDP para StatsD |
+| `cnpj_isolated_audit` | `dags/cnpj_isolated_audit.py` | `@task.kubernetes` em container `python:3.13-slim` isolado |
+
+### 4.1 Dynamic Task Mapping, resiliência e isolamento
+
+Na DAG `cnpj_pipeline`:
+1. `resolve_sources` (`LIGHT`) descobre os 9 arquivos da competência alvo.
+2. `load_raw_archive.expand(source=sources)` usa **Dynamic Task Mapping** para ingerir os ZIPs em paralelo em pods `MEDIUM`, limitando a concorrência com `max_active_tis_per_dag=2` (ajustável via `CNPJ_MAX_ACTIVE_INGEST`) para proteger o PostgreSQL e o cluster local.
+3. Todas as tasks herdam `retries=2`, `retry_delay=20s`, `retry_exponential_backoff=True`, `execution_timeout=30m` e `on_failure_callback=log_dag_failure` (registra apenas `dag_id`, `run_id`, `task_id` e `exception_type`, nunca PII ou segredos).
+4. Já `cnpj_isolated_audit` demonstra o `@task.kubernetes` rodando diretamente na imagem oficial `python:3.13-slim` fora da imagem do Airflow, provando isolamento completo de dependências por tarefa.
+
+### 4.2 dbt Fusion `2.0.0-preview.175` + Astronomer Cosmos (`ExecutionMode.WATCHER`)
+
+Em vez de disparar um pod pesado por modelo dbt, `cnpj_pipeline` configura `DbtTaskGroup` com `ExecutionMode.WATCHER` e `InvocationMode.SUBPROCESS`:
+- **1 pod produtor `MEDIUM`** executa `dbt build --log-format json` usando o binário Rust `/usr/local/bin/dbt` (`dbt-fusion 2.0.0-preview.175`) e o `manifest.json` pré-compilado (`LoadMode.DBT_MANIFEST`).
+- **Sensores deferrable `LIGHT`** (roteados via `dbt_executor_config(execution_config)` para o Triggerer) representam individualmente cada um dos **9 modelos** (`5 staging` → `2 intermediate` → `2 marts`) + testes (`TestBehavior.AFTER_ALL`), mantendo observabilidade granular na UI do Airflow sem explodir o uso de RAM.
+- Os **42 testes** do projeto incluem testes de schema (`not_null`, `unique`, `accepted_values`) e 3 testes singulares, como `dbt/tests/assert_mart_reconciles_with_staging.sql` (garante que o total de estabelecimentos em `marts.fct_mercado_cnpj` reconcilia 100% com `staging.stg_estabelecimentos` por `compet_month`), com `+store_failures: true` gravando eventuais violações no schema `dbt_test__audit`.
+
+Execute o pipeline completo para a competência `2026-11` (incluindo o disparo automático de `cnpj_mart_metrics` via `Asset` e a execução de `cnpj_isolated_audit`):
+
+```bash
+uv run cnpj-lab smoke --target pipeline
+```
+
+### 4.3 Backfill Nativo do Airflow 3 e consulta SQL no WhoDB
+
+A DAG `cnpj_pipeline` é configurada para backfill nativo seguro:
+- `schedule="@monthly"`
+- `catchup=False`
+- `max_active_runs=1` (evita corrida de DDL entre meses simultâneos no dbt)
+- `rerun_with_latest_version=False` (preserva a versão histórica do bundle quando solicitado)
+
+1. **Simule primeiro com `--dry-run`:**
+   ```bash
+   uv run cnpj-lab backfill \
+     --from-date 2026-09-01 \
+     --to-date 2026-10-01 \
+     --no-run-on-latest-version \
+     --dry-run
+   ```
+
+2. **Execute o backfill real** (e valide a reconciliação dos meses `2026-09`, `2026-10` e `2026-11`):
+   ```bash
+   uv run cnpj-lab backfill \
+     --from-date 2026-09-01 \
+     --to-date 2026-10-01 \
+     --no-run-on-latest-version
+
+   # Ou execute o smoke completo de backfill (reconcilia 2026-09, 2026-10 e 2026-11 = 6.000 estabelecimentos):
+   uv run cnpj-lab smoke --target backfill
+   ```
+   *(Se quiser testar também `2026-12` e totalizar 4 competências no warehouse, rode `uv run cnpj-lab backfill --from-date 2026-12-01 --to-date 2026-12-01`.)*
+
+3. **Confira os resultados ao vivo no WhoDB** (`http://127.0.0.1:18081`, perfil `warehouse`):
+   ```sql
+   SELECT compet_month, COUNT(*) AS grupos, SUM(estabelecimentos) AS estabs
+   FROM marts.fct_mercado_cnpj
+   GROUP BY 1 ORDER BY 1;
+   ```
+   Com as 4 competências (`2026-09` a `2026-12`) processadas, a consulta retorna `2000` estabelecimentos em cada mês, somando **`8000` estabelecimentos** particionados sem sobrescrever competências anteriores.
+
+---
+
+## Aula 5 — Assets, CI/CD e GitOps
+
+### 5.1 Agendamento orientado a dados com Airflow 3 `Asset`
+
+Em `dags/cnpj_pipeline.py`, a task final `publish_mart_asset` valida os números do mês no PostgreSQL e declara `outlets=[CNPJ_MART_ASSET]`, onde:
+
+```python
+Asset("postgres://postgres.data.svc.cluster.local:5432/warehouse/marts/fct_mercado_cnpj")
+```
+
+Em `dags/cnpj_mart_metrics.py`, a DAG `cnpj_mart_metrics` define `schedule=[CNPJ_MART_ASSET]`. Assim, sempre que o mart é atualizado com sucesso, o Airflow agenda automaticamente o cálculo e envio das métricas sem depender de cron ou acoplamento rígido.
+
+### 5.2 Pipeline de CI em `.github/workflows/ci.yml`
+
+O repositório executa três jobs automáticos a cada `push` ou `pull_request` em `main`:
+1. **`python-and-dbt`:**
+   - Roda `uv sync --locked --all-groups` e `make check` (`ruff check .`, `ruff format --check .`, `uv run --locked ty check`, `uv run pytest -q` com **`100 passed`**, e `uv lock --check`).
+   - Instala `dbt Fusion 2.0.0-preview.175` e executa `dbt parse --project-dir dbt --profiles-dir dbt`.
+2. **`k8s-manifests`:**
+   - Renderiza com `helm template` e valida com `kubeconform -strict`:
+     - `apache-airflow/airflow` (`1.22.0`) com `infra/airflow/values.yaml` e com o overlay `infra/airflow/values-git-bundle.yaml`;
+     - `kedacore/keda` (`2.17.2`) com `infra/keda/values.yaml`;
+     - `grafana/grafana` (`8.11.3`) com `infra/observability/grafana-values.yaml`.
+   - Valida com `kubeconform -strict` todos os manifestos raw (`infra/warehouse/*.yaml`, `infra/fundamentals/namespace.yaml`, `infra/keda/workloads.yaml`, `infra/observability/prometheus.yaml`, `infra/observability/kube-state-metrics.yaml`, `infra/observability/dashboards.yaml`, `infra/argo/demo/namespace.yaml`, `infra/argo/executor-rbac.yaml`).
+3. **`docker-build`:** valida o build da imagem OCI a partir do `Dockerfile`.
+
+Para rodar a mesma verificação Python localmente antes de abrir PR:
+
+```bash
+make check
+```
+
+### 5.3 GitOps com Argo CD `v3.6.4` e Argo Workflows `v4.1.7`
+
+Para implantar o módulo Argo (`argocd` + `argo` com RBAC dedicado `cnpj-workflow-executor` em `infra/argo/executor-rbac.yaml`):
+
+```bash
+uv run cnpj-lab up --modules argo
+```
+
+Valide a saúde da API do Argo CD e execute o workflow `infra/argo/workflow-smoke.yaml` (que imprime `argo-workflows-local-proof: ok` sob `PodSecurity restricted`):
+
+```bash
+uv run cnpj-lab smoke --target argo
+```
+
+---
+
+## Aula 6 — KEDA e Observabilidade
+
+Se ainda não tiver subido os módulos desta aula, implante-os agora (ou use `--modules all` para garantir a stack inteira):
+
+```bash
+uv run cnpj-lab up --modules keda,observability
+```
+
+### 6.1 Autoscaling orientado a eventos com KEDA `2.17.2`
+
+O arquivo `infra/keda/workloads.yaml` no namespace `cnpj-intel` define:
+- **`Deployment` `keda-signal-worker`:** começa com `replicas: 0` e consome jobs da tabela `keda_queue.validation_jobs` usando `FOR UPDATE SKIP LOCKED` para evitar corrida entre réplicas.
+- **`TriggerAuthentication` `keda-signal-db-auth`:** lê a senha do Secret `keda-queue-db`.
+- **`ScaledObject` `keda-signal-worker`:** consulta `SELECT COUNT(*) FROM validation_jobs WHERE state IN ('queued', 'running')` a cada `5s` (`pollingInterval: 5`, `cooldownPeriod: 10`, `minReplicaCount: 0`, `maxReplicaCount: 2`).
+
+Teste o ciclo completo **`0 → 2 → 0` pods** (o smoke insere 2 jobs, verifica o processamento paralelo por 2 pods distintos e aguarda o scale-in de volta a `0`):
+
+```bash
+uv run cnpj-lab smoke --target keda
+```
+
+## Observabilidade
+
+A observabilidade fecha o ciclo entre dados no warehouse e métricas/alertas em tempo real:
+
+1. **Coleta (`cnpj_mart_metrics` → StatsD):** Ao finalizar `cnpj_pipeline`, o `Asset` dispara `cnpj_mart_metrics`, que consulta `marts.fct_mercado_cnpj` e `intermediate.int_estabelecimentos_enriquecidos` e envia três gauges via UDP para `airflow-statsd.airflow.svc:9125`:
+   - `cnpj_pipeline_mart_estabelecimentos`
+   - `cnpj_pipeline_mart_empresas_distintas`
+   - `cnpj_pipeline_mart_conflitos`
+2. **Armazenamento e Alertas (Prometheus `v2.55.1`):** Definido em `infra/observability/prometheus.yaml` (`http://127.0.0.1:19090`), faz scrape em três fontes — `airflow-statsd.airflow.svc:9102` (job `airflow-statsd`), `kube-state-metrics.monitoring.svc:8080` (job `kube-state-metrics`) e o kubelet via proxy do API server em `/api/v1/nodes/<node>/proxy/metrics/resource` (job `kubernetes-kubelet-resource`) — e avalia as regras de alerta nos grupos `cnpj-demo` e `cnpj-platform` (todas com `runbook_url` e `dashboard_url`):
+   - `CnpjMartEstabelecimentosAtivos` (`cnpj_pipeline_mart_estabelecimentos > 0` por `1m`, severidade `info`)
+   - `CnpjDemoVolumeAcimaDoLimiar` (`cnpj_pipeline_mart_estabelecimentos > 300` por `1m`, severidade `warning` — limiar didático do exercício)
+   - `AirflowStatsdTargetDown` (`up{job="airflow-statsd"} == 0` por `1m`, severidade `critical`)
+   - `AirflowDagImportErrors` (`airflow_dag_processing_import_errors > 0` por `1m`, severidade `critical`) — pega a DAG travada por erro de import antes de você abrir a UI
+   - `KubernetesContainerOomKilled` (container com `kube_pod_container_status_terminated_reason{reason="OOMKilled"} == 1` ou `..._last_terminated_reason{reason="OOMKilled"} == 1` por `1m`, severidade `warning`) — o pod que estourou o limite de memória em vez de simplesmente desaparecer
+3. **Visualização (Grafana `11.6.0`):** Implantado via Helm chart `8.11.3` (`infra/observability/grafana-values.yaml`) com datasource Prometheus (`uid=prometheus`) e três dashboards provisionados por `infra/observability/dashboards.yaml` (login `admin`, senha em `.local/secrets/grafana-admin-password`):
+   - **CNPJ Mart** (`/d/cnpj-demo`): Estabelecimentos, Empresas distintas e Conflitos. No conjunto `demo` os três painéis exibem **`2 K`**, **`1 K`** e **`2`**.
+   - **Airflow — Saúde & Execução** (`/d/airflow-health`): DAGs carregadas, erros de import, tempo de parse, tasks concluídas, asset updates, heartbeats, latência do scheduler, slots do `KubernetesExecutor`, pools e throughput — a saúde do orquestrador sem abrir a UI do Airflow.
+   - **Kubernetes — Saúde do Cluster** (`/d/kubernetes-health`): nodes `Ready`, pods `Running`/`Pending`/`Failed`, containers `OOMKilled`, CPU e RAM por node e por namespace, top 10 pods por memória e restarts — tudo vindo de `kube-state-metrics` e do kubelet.
+
+Valide as três métricas de saúde no Prometheus, o datasource, os **três dashboards** (`cnpj-demo`, `airflow-health`, `kubernetes-health`) e o disparo de alerta (gravando registro em `.local/alerts/alertas.log`):
+
+```bash
+uv run cnpj-lab smoke --target observability
+```
+
+Para executar **todos** os smokes da stack de uma vez (`warehouse`, `airflow`, `pipeline`, `backfill`, `keda`, `observability`, `argo`):
+
+```bash
+uv run cnpj-lab smoke --target all
+```
+
+### 6.2 Consumo de Recursos Medido e Limpeza
+
+Consumo medido em execução completa da stack no cluster `k3d-cnpj-intel`:
+
+| Alvo | CPU | Memória |
+|---|---|---|
+| Nó `k3d-cnpj-intel-server-0` | `437m` | `3046Mi` |
+| Nó `k3d-cnpj-intel-agent-0` | `119m` | `1377Mi` |
+| **Total do cluster** | **`556m`** | **`4423Mi`** |
+| Pod `postgres` (`data`) | — | `72Mi` |
+| Pod `whodb` (`data`) | — | `102Mi` |
+
+Ao concluir o laboratório, remova o cluster `k3d-cnpj-intel`, o registry local e os arquivos temporários em `.local/k3d` e `.local/secrets`:
+
+```bash
+uv run cnpj-lab down
+```
+
+---
+
+## Evidências Visuais (Capturas de Tela)
+
+As 6 capturas de tela validadas no ambiente estão disponíveis em `EVIDENCE/screenshots/`:
+
+- [airflow-dags.png](EVIDENCE/screenshots/airflow-dags.png) — Lista de DAGs no Airflow 3 (`3.4.0`).
+- [airflow-cnpj-graph.png](EVIDENCE/screenshots/airflow-cnpj-graph.png) — Grafo da `cnpj_pipeline` com Dynamic Task Mapping e `DbtTaskGroup` (`ExecutionMode.WATCHER`).
+- [airflow-backfills.png](EVIDENCE/screenshots/airflow-backfills.png) — Tela nativa de Backfills do Airflow 3.
+- [airflow-assets.png](EVIDENCE/screenshots/airflow-assets.png) — Grafo de `Asset` conectando `cnpj_pipeline` → `cnpj_mart_metrics`.
+- [whodb-mart-select.png](EVIDENCE/screenshots/whodb-mart-select.png) — Consulta SQL ao vivo no WhoDB (`marts.fct_mercado_cnpj`, 4 meses = `8000` estabelecimentos).
+- [grafana-dashboard.png](EVIDENCE/screenshots/grafana-dashboard.png) — Dashboard `cnpj-demo` no Grafana (`2 K` / `1 K` / `2`).

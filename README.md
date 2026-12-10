@@ -1,18 +1,103 @@
 # CNPJ Intel
 
-Laboratório local em linux/amd64. Lê um mês da base aberta de CNPJ da Receita e grava um mart de mercado em Parquet, com Airflow 3 e kind. Comece pelo [guia de gravação](GUIA.md).
+Pipeline local que lê um mês da base aberta de CNPJ da Receita Federal e grava um mart de mercado em Parquet/PostgreSQL, orquestrado com **Apache Airflow 3.4.0** em um cluster **k3d** na sua máquina. É o laboratório do curso *Engenharia de Dados: Orquestração em Escala com Kubernetes* (Alura).
 
-- [`DESIGN.md`](DESIGN.md) traz o contrato da CLI, o grão e as regras de qualidade.
-- [`EVIDENCE/pipeline.md`](EVIDENCE/pipeline.md) prova o mês integral `2026-11` no desktop.
-- [`EVIDENCE/RENOMEACAO.md`](EVIDENCE/RENOMEACAO.md) registra o nome antigo do projeto. O caminho antigo continua em EVIDENCE porque as capturas são literais.
-- [`EVIDENCE/airflow-3.4.0.md`](EVIDENCE/airflow-3.4.0.md) cobre o cold boot do kind, o chart 1.22.0, a migração e a UI.
-- [`EVIDENCE/airflow-cnpj.md`](EVIDENCE/airflow-cnpj.md) mostra o GitDagBundle e um run mapeado com 8 pods no recorte real.
-- [`EVIDENCE/keda.md`](EVIDENCE/keda.md) traz a fila PostgreSQL com dois jobs concluídos e o KEDA escalando de 0 para 2 pods e de volta para 0.
-- [`EVIDENCE/observabilidade.md`](EVIDENCE/observabilidade.md) mostra a métrica do mart no Grafana e o alerta gravado em arquivo.
-- [`EVIDENCE/escala-3.4.0.md`](EVIDENCE/escala-3.4.0.md) cobre o mês completo no kind, com 26 pods, tempos, memória e disco.
-- [`EVIDENCE/escala-3.4.0-errata.md`](EVIDENCE/escala-3.4.0-errata.md) corrige a leitura do pico de disco e das duas tabelas de tempo.
-- [`EVIDENCE/imagens-3.4.0.md`](EVIDENCE/imagens-3.4.0.md) mostra uma imagem de task com `uv` e explica por que o núcleo usa a oficial.
-- [`EVIDENCE/verificacoes-3.4.0.md`](EVIDENCE/verificacoes-3.4.0.md) lista os comandos e as saídas de testes, lint e validação.
-- [`EVIDENCE/saidas-literal.md`](EVIDENCE/saidas-literal.md) guarda os blocos crus, aula por aula, para o roteiro.
+O repositório roda igual em **Linux** e em **Windows (WSL2 + Docker Desktop)**. Todo comando local passa por duas CLIs em Python (`cnpj-intel` e `cnpj-lab`), então você não escreve shell script para operar a stack.
 
-Use somente `.local/kind/kubeconfig` para Kubernetes. Os ZIPs, os dados materializados e os segredos gerados ficam em `.local/` e não devem ser publicados. No Apple Silicon, rode o kind via emulação ou use uma máquina amd64.
+## Comece por aqui
+
+- [`DESIGN.md`](DESIGN.md) — arquitetura, decisões e o porquê de cada peça da stack.
+- [`GUIA.md`](GUIA.md) — passo a passo em 6 aulas, do cluster ao KEDA.
+- [`EVIDENCE/`](EVIDENCE/) — capturas e logs. Os arquivos `.md` ali são **registros históricos arquivados**: descrevem o estado do laboratório na data em que foram escritos, não o estado atual.
+
+## Requisitos
+
+- **Python 3.13** (`>=3.13,<3.14`) e **`uv`** — o `uv` baixa o interpretador e instala as dependências.
+- **Docker** (daemon rodando), **`k3d` v5.9.0**, **`kubectl`** e **`helm`**.
+- Em Windows, **WSL2 com Docker Desktop** e o clone **dentro do filesystem nativo** do WSL2 (`ext4`), nunca em `/mnt/c`.
+
+O `uv run cnpj-lab preflight` verifica tudo isso para você:
+
+- se o clone está em `ext4` e não em `/mnt/c`;
+- se `docker`, `k3d`, `kubectl` e `helm` são binários Linux (rejeita `.exe` expostos por interop no `PATH`);
+- memória do daemon Docker, com a recomendação de `.wslconfig` (`memory=8GB`);
+- limites de `inotify` e as portas locais livres.
+
+## Primeiro uso
+
+```bash
+make setup                 # uv sync --all-groups
+uv run cnpj-lab preflight  # diagnóstico do ambiente (Linux e WSL2)
+uv run cnpj-lab up         # sobe o cluster k3d e a stack core
+uv run cnpj-lab status     # nodes, pods, uso de memória, URLs e caminhos dos segredos
+uv run cnpj-lab smoke --target all
+```
+
+Para derrubar tudo — cluster, registry e artefatos locais — use `uv run cnpj-lab down`.
+
+O `Makefile` é fino, só embrulha as CLIs: `setup`, `lint`, `fmt`, `typecheck`, `test`, `lock`, `check`, `lab-preflight`, `lab-up`, `lab-down`, `lab-smoke`, `lab-status` e `lab-sync-dags`. O `kubeconfig` é isolado em `.local/k3d/kubeconfig`, contexto `k3d-cnpj-intel`: seu `~/.kube/config` não é tocado.
+
+## Stack
+
+**Cluster local**
+
+- **`k3d` v5.9.0** com `rancher/k3s:v1.37.3-k3s1`: 1 server + 1 agent, `--disable=traefik` e um registry OCI local em `127.0.0.1:5111`.
+
+**Dados**
+
+- **PostgreSQL `17.6-alpine`** único em `postgres.data.svc.cluster.local:5432`, hospedando 3 bancos e roles isolados: `airflow` (metastore), `warehouse` (camadas do dbt) e `keda_queue` (fila de validação).
+- **WhoDB `0.142.0`** como interface SQL no navegador, já pré-configurada via Secret (`WHODB_POSTGRES`) com os três perfis.
+- **dbt Fusion `2.0.0-preview.175`** (binário Rust em `/usr/local/bin/dbt`), com `+static_analysis: strict` e `+store_failures: true`: **9 modelos** (5 staging → 2 intermediate → 2 marts) e **42 testes**.
+
+**Orquestração**
+
+- **Apache Airflow `3.4.0`** (`slim`) via Helm Chart `1.22.0`, com `KubernetesExecutor` e `SimpleAuthManager`.
+- **Astronomer Cosmos `1.16.0`** em `ExecutionMode.WATCHER`: um pod executa o `dbt build` e sensores deferrable acompanham modelo por modelo.
+- **DAG Bundles**: `LocalDagBundle` é o padrão no dia a dia; o overlay [`infra/airflow/values-git-bundle.yaml`](infra/airflow/values-git-bundle.yaml) troca para `GitDagBundle` via `dagProcessor.dagBundleConfigList`, com `dag_bundle_storage_path: /opt/airflow/dag_bundles` e `rerun_with_latest_version=False`.
+- **Backfill nativo do Airflow 3** (`schedule="@monthly"`), disparado por `uv run cnpj-lab backfill`.
+- **Assets do Airflow 3**: `cnpj_pipeline` publica `CNPJ_MART_ASSET`, que agenda `cnpj_mart_metrics`.
+
+**Escala, observabilidade e GitOps**
+
+- **KEDA `2.17.2`** escalando workers a partir da fila no PostgreSQL.
+- **Prometheus `v2.55.1`** + **Grafana `11.6.0`** (chart `8.11.3`), scrapeando `airflow-statsd`, `kube-state-metrics` (`kube-state-metrics.monitoring.svc:8080`) e o kubelet via proxy do API server (`kubernetes-kubelet-resource`), com alertas de CNPJ, de import de DAG e de `OOMKilled`. Três dashboards: CNPJ Mart (`/d/cnpj-demo`), **Airflow — Saúde & Execução** (`/d/airflow-health`) e **Kubernetes — Saúde do Cluster** (`/d/kubernetes-health`).
+- **Argo CD `v3.6.4`** + **Argo Workflows `v4.1.7`**.
+
+## DAGs
+
+Cinco DAGs, todas escritas só com o Task SDK (`@dag` / `@task` / `@task.kubernetes`):
+
+| DAG | Para que serve |
+|---|---|
+| `synthetic_smoke` | smoke determinístico do `KubernetesExecutor` |
+| `git_bundle_smoke` | prova o `GitDagBundle` e o import do pacote `cnpj_intel` na imagem |
+| `cnpj_pipeline` | mapeamento dinâmico do mês → `DbtTaskGroup` (Cosmos WATCHER) → `publish_mart_asset` |
+| `cnpj_mart_metrics` | agendada pelo Asset, emite as métricas do mart |
+| `cnpj_isolated_audit` | `@task.kubernetes` em imagem `python:3.13-slim` isolada |
+
+## Portas em `127.0.0.1`
+
+| Serviço | URL |
+|---|---|
+| Airflow 3 (UI e API) | <http://127.0.0.1:18080> |
+| WhoDB (SQL) | <http://127.0.0.1:18081> |
+| Grafana | <http://127.0.0.1:13000/d/cnpj-demo> (também `/d/airflow-health` e `/d/kubernetes-health`) |
+| Prometheus | <http://127.0.0.1:19090> |
+| Registry OCI local | `127.0.0.1:5111` |
+
+As senhas geradas ficam em `.local/secrets/` com permissão `0600`. O `cnpj-lab status` mostra os caminhos.
+
+## Qualidade e estado medido
+
+```bash
+make check                          # ruff check + ruff format --check + ty check + pytest + uv lock --check
+uv run cnpj-lab smoke --target all
+```
+
+Na última medição, `make check` sai com código `0` (`100 passed`) e `uv run cnpj-lab smoke --target all` sai com `0`, com **7/7 PASS** — incluindo o backfill nativo de `2026-09` a `2026-10`. A stack viva ocupa **4423Mi** de RAM (cerca de 4,3 GiB) somando os 2 nodes do k3d.
+
+As 6 capturas do laboratório em execução estão em [`EVIDENCE/screenshots/`](EVIDENCE/screenshots/): DAGs, grafo, assets, backfills, dashboard do Grafana e um `SELECT` no mart pelo WhoDB.
+
+## O que não vai para o Git
+
+`.local/` guarda os ZIPs baixados, os dados materializados, o `kubeconfig` do cluster e os segredos gerados. Nada disso deve ser publicado — o `.gitignore` já cobre esses caminhos.
