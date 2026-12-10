@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -20,8 +21,11 @@ WSL_WINDOWS_SENSITIVE: frozenset[str] = frozenset({"docker", "kubectl", "helm", 
 DEFAULT_PORTS: tuple[int, ...] = (18080, 18081, 13000, 19090, 5111)
 DBT_FUSION_INSTALL_CMD = (
     "curl -fsSL https://public.cdn.getdbt.com/fs/install/install.sh "
-    "| bash -s -- --update --version 2.0.0-preview.175"
+    "| bash -s -- --update --version 2.0.18"
 )
+# Accepts both the dbt Fusion branding (`dbt-fusion 2.0.x`) and the 2.x GA output (`dbt 2.0.18`),
+# while rejecting dbt-core builds (`Core:\n  - installed: 1.x`) and 1.x output.
+_DBT_FUSION_VERSION_RE = re.compile(r"(?i)(dbt-fusion|\bdbt\s+2\.)")
 MIN_DOCKER_MEM_GIB = 6.0
 
 
@@ -124,7 +128,7 @@ def check_binaries(
     else:
         proc = runner([dbt_path, "--version"], check=False, timeout=15)
         output = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-        if proc.returncode == 0 and "dbt-fusion" in output.lower():
+        if proc.returncode == 0 and _DBT_FUSION_VERSION_RE.search(output):
             first_line = output.splitlines()[0] if output else "dbt-fusion"
             results.append(
                 CheckResult(name="bin:dbt", status="ok", detail=f"{dbt_path} ({first_line})")

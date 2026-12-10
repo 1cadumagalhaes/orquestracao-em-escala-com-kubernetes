@@ -14,6 +14,8 @@ case \":\$PATH:\" in
   *\":\$HOME/.local/bin:\"*) ;;
   *) export PATH=\"\$HOME/.local/bin:\$PATH\" ;;
 esac
+# dbt 2.0 GA marca o adapter postgres como experimental; sem a flag o dbt parse falha (dbt1005).
+export DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true
 $BLOCK_END"
 WRITE_WSLCONFIG=0
 WARNINGS=0

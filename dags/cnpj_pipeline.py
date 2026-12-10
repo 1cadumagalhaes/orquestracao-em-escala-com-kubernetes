@@ -53,6 +53,8 @@ def _resolve_dbt_executable() -> str:
 DBT_PROJECT_DIR = _resolve_dbt_dir()
 DBT_MANIFEST_PATH = DBT_PROJECT_DIR / "target" / "manifest.json"
 DBT_EXECUTABLE = _resolve_dbt_executable()
+# dbt 2.0 GA marks the postgres adapter as experimental.
+os.environ.setdefault("DBT_ALLOW_EXPERIMENTAL_ADAPTERS", "true")
 
 
 def log_dag_failure(context: Any) -> None:

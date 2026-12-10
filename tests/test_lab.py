@@ -68,12 +68,22 @@ def test_check_binaries_wsl_interop_and_optional_tools() -> None:
     def all_linux_with_fusion(name: str) -> str | None:
         return f"/usr/local/bin/{name}"
 
-    res_ok = check_binaries(
+    for version_output in ("dbt-fusion 2.0.4\n", "dbt 2.0.18\n"):
+        res_ok = check_binaries(
+            which_fn=all_linux_with_fusion,
+            is_wsl2=True,
+            run_fn=lambda _cmd, _out=version_output, **_kw: _proc(0, stdout=_out),
+        )
+        assert all(item.status == "ok" for item in res_ok)
+
+    res_core = check_binaries(
         which_fn=all_linux_with_fusion,
         is_wsl2=True,
-        run_fn=lambda _cmd, **_kw: _proc(0, stdout="dbt-fusion 2.0.0-preview.175\n"),
+        run_fn=lambda _cmd, **_kw: _proc(0, stdout="Core:\n  - installed: 1.9.0\n"),
     )
-    assert all(item.status == "ok" for item in res_ok)
+    core_dbt = {item.name: item for item in res_core}["bin:dbt"]
+    assert core_dbt.status == "warn"
+    assert "dbt-fusion was not detected" in core_dbt.detail
 
     def wsl_exe_and_missing_optional(name: str) -> str | None:
         if name == "kubectl":
