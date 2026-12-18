@@ -12,17 +12,20 @@ import os
 import random
 import re
 import tempfile
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal
 
 import httpx
 
 BASE_URL = "https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/"
 MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$")
 
 REFS: dict[str, int] = {"Cnaes.zip": 2, "Municipios.zip": 2, "Naturezas.zip": 2}
 COMPANIES: dict[str, int] = {f"Empresas{i}.zip": 7 for i in range(10)}
@@ -99,6 +102,11 @@ RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRIES = 4
 BASE_BACKOFF_SECONDS = 1.0
 CHUNK_SIZE = 1024 * 1024
+# Byte-range downloads: chunks are fetched concurrently from the WebDAV server, which
+# answers 206 only when it honours Range. Files at or below one chunk stay single-stream.
+DOWNLOAD_RANGE_PART_BYTES = 64 * 1024 * 1024
+DEFAULT_DOWNLOAD_CONCURRENCY = 2
+MAX_DOWNLOAD_CONCURRENCY = 4
 
 _DEMO_CNAES: tuple[tuple[str, str], ...] = (
     ("0111301", "Cultivo de arroz"),
@@ -492,9 +500,226 @@ def _update_manifest(
         raise
 
 
+def _download_concurrency() -> int:
+    """Return the per-archive byte-range concurrency, clamped by env var and server limits."""
+    raw = os.getenv("CNPJ_DOWNLOAD_CONCURRENCY")
+    try:
+        value = int(raw) if raw is not None else DEFAULT_DOWNLOAD_CONCURRENCY
+    except ValueError:
+        value = DEFAULT_DOWNLOAD_CONCURRENCY
+    return max(1, min(MAX_DOWNLOAD_CONCURRENCY, value))
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int, int] | None:
+    """Parse ``bytes <start>-<end>/<total>`` into ints, or None when absent/unsupported."""
+    if not value:
+        return None
+    match = CONTENT_RANGE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+class _DownloadAborted(Exception):
+    """Internal signal used to stop sibling chunk workers after one of them fails."""
+
+
+def _write_response(
+    response: httpx.Response,
+    dst: IO[bytes],
+    *,
+    expected_len: int | None,
+    name: str,
+    stop: threading.Event | None = None,
+) -> int:
+    """Stream an HTTP response body into ``dst``; fail on unexpected length."""
+    written = 0
+    for chunk in response.iter_bytes(CHUNK_SIZE):
+        if stop is not None and stop.is_set():
+            raise _DownloadAborted
+        dst.write(chunk)
+        written += len(chunk)
+    if expected_len is not None and written != expected_len:
+        raise ValueError(
+            f"Download size mismatch for {name}: expected {expected_len}, got {written}"
+        )
+    return written
+
+
+def _finalize_download(
+    tmp_path: Path,
+    target: Path,
+    name: str,
+    *,
+    etag: str | None,
+) -> None:
+    """Hash the assembled file, move it into place, and record the manifest entry."""
+    digest = hashlib.sha256()
+    size_bytes = 0
+    with tmp_path.open("rb") as handle:
+        while chunk := handle.read(CHUNK_SIZE):
+            digest.update(chunk)
+            size_bytes += len(chunk)
+    os.replace(tmp_path, target)
+    _update_manifest(
+        target.parent / ".manifest.json",
+        name,
+        sha256=digest.hexdigest(),
+        etag=etag,
+        size_bytes=size_bytes,
+    )
+
+
+def _download_parallel_ranges(
+    url: str,
+    name: str,
+    tmp_path: Path,
+    target: Path,
+    *,
+    first_response: httpx.Response,
+    first_plan: tuple[int, int, int],
+    concurrency: int,
+    etag: str | None,
+) -> None:
+    """Fetch ``total`` bytes as contiguous byte ranges into one preallocated file.
+
+    The probe response already covers the first chunk, so it is written here while the
+    worker pool downloads the remaining chunks on separate keep-alive connections. Every
+    chunk is validated against its ``Content-Range`` and byte count, and each worker
+    writes at its own offset, so the assembled file never duplicates the archive on disk.
+    """
+    start0, end0, total = first_plan
+    expected_first_end = min(DOWNLOAD_RANGE_PART_BYTES, total) - 1
+    if start0 != 0 or end0 != expected_first_end:
+        raise ValueError(f"Unexpected Content-Range for {name}: {start0}-{end0}/{total}")
+
+    part_count = (total + DOWNLOAD_RANGE_PART_BYTES - 1) // DOWNLOAD_RANGE_PART_BYTES
+    stop = threading.Event()
+    sem = threading.Semaphore(concurrency)
+    thread_clients: list[httpx.Client] = []
+    clients_lock = threading.Lock()
+    thread_state = threading.local()
+
+    def thread_client() -> httpx.Client:
+        client = getattr(thread_state, "client", None)
+        if client is None:
+            client = httpx.Client(timeout=180.0, follow_redirects=True)
+            thread_state.client = client
+            with clients_lock:
+                thread_clients.append(client)
+        return client
+
+    def fetch_part(index: int) -> None:
+        if stop.is_set():
+            raise _DownloadAborted
+        start = index * DOWNLOAD_RANGE_PART_BYTES
+        end = min(total, start + DOWNLOAD_RANGE_PART_BYTES) - 1
+        expected_len = end - start + 1
+        headers = {"Range": f"bytes={start}-{end}"}
+        for attempt in range(MAX_RETRIES + 1):
+            if stop.is_set():
+                raise _DownloadAborted
+            retry_after = False
+            try:
+                client = thread_client()
+                with sem:
+                    if stop.is_set():
+                        raise _DownloadAborted
+                    with client.stream("GET", url, headers=headers) as response:
+                        if response.status_code in RETRYABLE_STATUS_CODES and attempt < MAX_RETRIES:
+                            retry_after = True
+                        else:
+                            if response.status_code != 206:
+                                response.raise_for_status()
+                                raise ValueError(
+                                    f"Expected 206 for range {start}-{end} of {name}, "
+                                    f"got {response.status_code}"
+                                )
+                            plan = _parse_content_range(response.headers.get("content-range"))
+                            if plan != (start, end, total):
+                                raise ValueError(
+                                    f"Unexpected Content-Range for {name}: "
+                                    f"{response.headers.get('content-range')!r}"
+                                )
+                            with tmp_path.open("r+b") as dst:
+                                dst.seek(start)
+                                _write_response(
+                                    response,
+                                    dst,
+                                    expected_len=expected_len,
+                                    name=name,
+                                    stop=stop,
+                                )
+                            return
+                if retry_after:
+                    _retry_sleep(attempt)
+            except httpx.TransportError:
+                if attempt >= MAX_RETRIES:
+                    stop.set()
+                    raise
+                _retry_sleep(attempt)
+            except BaseException:
+                stop.set()
+                raise
+
+    try:
+        with tmp_path.open("r+b") as handle:
+            handle.truncate(total)
+        # The main thread reserves one slot for the probe body so total in-flight
+        # streams never exceed ``concurrency``; releasing it at the end of chunk 0
+        # frees that slot for the remaining workers.
+        sem.acquire()
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = [pool.submit(fetch_part, index) for index in range(1, part_count)]
+            errors: list[BaseException] = []
+            try:
+                with tmp_path.open("r+b") as dst:
+                    dst.seek(start0)
+                    _write_response(
+                        first_response,
+                        dst,
+                        expected_len=end0 - start0 + 1,
+                        name=name,
+                        stop=stop,
+                    )
+            except _DownloadAborted:
+                # A worker already failed; its error is collected from the future below.
+                pass
+            except BaseException as exc:
+                errors.append(exc)
+                stop.set()
+            finally:
+                sem.release()
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                try:
+                    future.result()
+                except _DownloadAborted:
+                    continue
+                except BaseException as exc:
+                    errors.append(exc)
+                    stop.set()
+                    for pending in futures:
+                        pending.cancel()
+            if errors:
+                raise errors[0]
+
+        written_total = tmp_path.stat().st_size
+        if written_total != total:
+            raise ValueError(
+                f"Download size mismatch for {name}: expected {total}, got {written_total}"
+            )
+        _finalize_download(tmp_path, target, name, etag=etag)
+    finally:
+        for client in thread_clients:
+            client.close()
+
+
 def _download_receita_archive(target: Path, month: str, name: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     url = BASE_URL + month + "/" + urllib.parse.quote(name)
+    concurrency = _download_concurrency()
 
     with httpx.Client(timeout=180.0, follow_redirects=True) as client:
         for attempt in range(MAX_RETRIES + 1):
@@ -502,35 +727,53 @@ def _download_receita_archive(target: Path, month: str, name: str) -> None:
             os.close(fd)
             tmp_path = Path(tmp_name)
             try:
-                with client.stream("GET", url) as response:
+                request_headers = (
+                    {"Range": f"bytes=0-{DOWNLOAD_RANGE_PART_BYTES - 1}"}
+                    if concurrency > 1
+                    else None
+                )
+                with client.stream("GET", url, headers=request_headers) as response:
                     if response.status_code in RETRYABLE_STATUS_CODES and attempt < MAX_RETRIES:
                         tmp_path.unlink(missing_ok=True)
                         _retry_sleep(attempt)
                         continue
                     response.raise_for_status()
-                    expected_len_raw = response.headers.get("content-length")
-                    expected_len = int(expected_len_raw) if expected_len_raw is not None else None
                     etag = response.headers.get("etag")
-                    digest = hashlib.sha256()
-                    written = 0
-                    with tmp_path.open("wb") as dst:
-                        for chunk in response.iter_bytes(CHUNK_SIZE):
-                            dst.write(chunk)
-                            digest.update(chunk)
-                            written += len(chunk)
-                    if expected_len is not None and written != expected_len:
-                        raise ValueError(
-                            f"Download size mismatch for {name}: "
-                            f"expected {expected_len}, got {written}"
+                    if response.status_code == 206:
+                        plan = _parse_content_range(response.headers.get("content-range"))
+                        if plan is None:
+                            raise ValueError(
+                                f"Unsupported Content-Range for {name}: "
+                                f"{response.headers.get('content-range')!r}"
+                            )
+                        if plan[0] == 0 and plan[2] > DOWNLOAD_RANGE_PART_BYTES and concurrency > 1:
+                            _download_parallel_ranges(
+                                url,
+                                name,
+                                tmp_path,
+                                target,
+                                first_response=response,
+                                first_plan=plan,
+                                concurrency=concurrency,
+                                etag=etag,
+                            )
+                            return
+                        if plan[0] != 0 or plan[1] != plan[2] - 1:
+                            raise ValueError(
+                                f"Unexpected Content-Range for {name}: "
+                                f"{plan[0]}-{plan[1]}/{plan[2]}"
+                            )
+                        # Small archive fully contained in this first response.
+                        with tmp_path.open("wb") as dst:
+                            _write_response(response, dst, expected_len=plan[2], name=name)
+                    else:
+                        expected_len_raw = response.headers.get("content-length")
+                        expected_len = (
+                            int(expected_len_raw) if expected_len_raw is not None else None
                         )
-                    os.replace(tmp_path, target)
-                    _update_manifest(
-                        target.parent / ".manifest.json",
-                        name,
-                        sha256=digest.hexdigest(),
-                        etag=etag,
-                        size_bytes=written,
-                    )
+                        with tmp_path.open("wb") as dst:
+                            _write_response(response, dst, expected_len=expected_len, name=name)
+                    _finalize_download(tmp_path, target, name, etag=etag)
                     return
             except httpx.TransportError:
                 tmp_path.unlink(missing_ok=True)

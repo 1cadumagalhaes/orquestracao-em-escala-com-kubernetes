@@ -203,7 +203,7 @@ with DAG(
         task_id="load_raw_archive",
         python_callable=_load_raw_archive,
         executor_config=MEDIUM,
-        max_active_tis_per_dag=int(os.getenv("CNPJ_MAX_ACTIVE_INGEST", "2")),
+        max_active_tis_per_dag=int(os.getenv("CNPJ_MAX_ACTIVE_INGEST", "3")),
         execution_timeout=timedelta(minutes=60),
     ).expand(op_kwargs=resolve_sources.output)
 

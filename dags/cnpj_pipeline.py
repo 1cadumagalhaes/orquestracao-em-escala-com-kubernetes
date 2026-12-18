@@ -123,7 +123,7 @@ def cnpj_pipeline() -> None:
 
     @task(
         executor_config=MEDIUM,
-        max_active_tis_per_dag=int(os.getenv("CNPJ_MAX_ACTIVE_INGEST", "2")),
+        max_active_tis_per_dag=int(os.getenv("CNPJ_MAX_ACTIVE_INGEST", "3")),
         execution_timeout=timedelta(minutes=60),
     )
     def load_raw_archive(source: dict[str, str]) -> dict[str, int | float | str]:

@@ -165,9 +165,12 @@ O pacote `src/cnpj_intel/` implementa duas origens: `demo` (100% offline/determi
 
 3. **Entender a ingestão segura (`src/cnpj_intel/ingest.py`):**
    - Valida que cada ZIP possui exatamente um membro seguro (sem path traversal) e verifica tamanho e **CRC-32** em streaming (`_CrcVerifiedStream`), sem extrair arquivos gigantes em disco.
+   - Frente o download da origem `receita`: para arquivos maiores que um chunk (`DOWNLOAD_RANGE_PART_BYTES = 64 MiB`), `sources.py` faz uma requisição `Range` inicial e, se o servidor responder `206` com `Content-Range`, baixa os demais chunks em paralelo (`CNPJ_DOWNLOAD_CONCURRENCY`, padrão `2`, teto `4`), valida `Content-Range` e tamanho de cada parte e grava cada uma no offset correspondente do arquivo final antes de gravar o `.manifest.json`. Se o servidor ignorar `Range` (devolver `200` com o corpo inteiro) ou o arquivo couber em um chunk, cai automaticamente para stream único.
    - Faz **projeção estrita sem PII** (`RAW_TABLE_COLUMNS` em `src/cnpj_intel/db.py`), descartando razão social, nome fantasia, endereço, telefone, fax e e-mail antes mesmo de gravar no banco.
    - Em caso de linha malformada, `CsvParseError` omite o conteúdo da linha para não vazar dados nos logs.
    - Carrega via `COPY ... FROM STDIN` em `TEMP TABLE ... ON COMMIT DROP` dentro de transação atômica com `DELETE`/`INSERT` idempotente por `(compet_month, source_file)`.
+
+   Medição na competência `2026-11` (range de 200 MiB de `Estabelecimentos0.zip`, no mesmo horário, com a rede da Receita instável): 1 conexão = 3,4–4,9 MB/s; 4 byte-ranges = 9,5–19,5 MB/s (≈2,4x–4x). O gargalo é banda por conexão, não CPU: o parse+`COPY` valida/ingere ~200 mil linhas/s (~31 MB/s de CSV) por pod, então 31,6M linhas do `Estabelecimentos0.zip` custam ~2,6 min de banco contra ~9–20 min de download em stream único.
 
    Se quiser testar a CLI `load` diretamente contra um PostgreSQL acessível (por exemplo com `WAREHOUSE_DATABASE_URL` ou `--dsn`), use:
    ```bash
@@ -324,7 +327,7 @@ Todas as **5 DAGs** do repositório (`dags/*.py`) usam 100% decorators do **Task
 
 Na DAG `cnpj_pipeline`:
 1. `resolve_sources` (`LIGHT`) descobre os 9 arquivos da competência alvo.
-2. `load_raw_archive.expand(source=sources)` usa **Dynamic Task Mapping** para ingerir os ZIPs em paralelo em pods `MEDIUM`, limitando a concorrência com `max_active_tis_per_dag=2` (ajustável via `CNPJ_MAX_ACTIVE_INGEST`) para proteger o PostgreSQL e o cluster local.
+2. `load_raw_archive.expand(source=sources)` usa **Dynamic Task Mapping** para ingerir os ZIPs em paralelo em pods `MEDIUM`, limitando a concorrência com `max_active_tis_per_dag=3` (ajustável via `CNPJ_MAX_ACTIVE_INGEST`). Três pods com `CNPJ_DOWNLOAD_CONCURRENCY=2` por pod (3 pods × 2 conexões = 6 streams simultâneos no máximo) ficam abaixo do bloqueio do servidor da Receita observado com 8+ conexões simultâneas do mesmo IP (`ReadTimeout`/`ConnectTimeout` temporários): 200 MiB de `Estabelecimentos0.zip` renderam 4,18 MB/s com 1 conexão vs 9,93 MB/s com 4 ranges no mesmo momento, e 2 ranges por pod já aproximam o teto medido de ~20 MB/s sem estourar o limite de conexões do servidor.
 3. Todas as tasks herdam `retries=2`, `retry_delay=20s`, `retry_exponential_backoff=True`, `execution_timeout=30m` e `on_failure_callback=log_dag_failure` (registra apenas `dag_id`, `run_id`, `task_id` e `exception_type`, nunca PII ou segredos).
 4. Já `cnpj_isolated_audit` demonstra o `@task.kubernetes` rodando diretamente na imagem oficial `python:3.13-slim` fora da imagem do Airflow, provando isolamento completo de dependências por tarefa.
 

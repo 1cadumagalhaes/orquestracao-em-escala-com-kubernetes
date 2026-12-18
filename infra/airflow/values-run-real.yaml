@@ -37,9 +37,13 @@ extraEnv: |
   # COPY/INSERT de um ZIP de 2 GB não cabe nos 120s padrão.
   - name: WAREHOUSE_STATEMENT_TIMEOUT_MS
     value: "1800000"
-  # 4 pods de ingestão em paralelo (o padrão da DAG é 2).
+  # 3 pods de ingestão em paralelo (o padrão da DAG é 3).
   - name: CNPJ_MAX_ACTIVE_INGEST
-    value: "4"
+    value: "3"
+  # 2 byte-ranges por pod: 3 pods x 2 conexões = 6 streams simultâneos, abaixo do
+  # blackhole do servidor da Receita observado com 8+ conexões do mesmo IP.
+  - name: CNPJ_DOWNLOAD_CONCURRENCY
+    value: "2"
   # 2 threads no dbt: 4 satura o Postgres de 6 CPU e alonga o build.
   - name: DBT_THREADS
     value: "2"

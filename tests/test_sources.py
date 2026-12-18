@@ -6,7 +6,10 @@ import csv
 import hashlib
 import io
 import json
+import threading
+import time
 import zipfile
+import zlib
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -346,3 +349,348 @@ def test_fetch_archive_receita_content_length_mismatch(
     target = tmp_path / "raw" / "2026-11" / "Cnaes.zip"
     assert not target.exists()
     assert not (target.parent / ".manifest.json").exists()
+
+
+class _FakeRangeResponse:
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        headers: dict[str, str],
+        chunks: list[bytes],
+    ) -> None:
+        self.status_code = status_code
+        self.headers = headers
+        self._chunks = chunks
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            request = httpx.Request("GET", "https://example.test/")
+            response = httpx.Response(self.status_code, request=request)
+            raise httpx.HTTPStatusError("HTTP error", request=request, response=response)
+
+    def iter_bytes(self, _chunk_size: int = 65536) -> Iterator[bytes]:
+        yield from self._chunks
+
+
+class _FakeRangeServer:
+    """Thread-safe fake WebDAV server honouring (or ignoring) HTTP Range requests."""
+
+    def __init__(
+        self,
+        payload: bytes,
+        *,
+        honor_ranges: bool = True,
+        etag: str = '"etag-range"',
+        delays: dict[int, float] | None = None,
+        corrupt_starts: set[int] | None = None,
+    ) -> None:
+        self.payload = payload
+        self.honor_ranges = honor_ranges
+        self.etag = etag
+        self.delays = delays or {}
+        self.corrupt_starts = corrupt_starts or set()
+        self.requests: list[dict[str, str | None]] = []
+        self._lock = threading.Lock()
+
+    def respond(self, method: str, url: str, headers: dict[str, str]) -> _FakeRangeResponse:
+        range_header = headers.get("Range")
+        with self._lock:
+            self.requests.append({"method": method, "url": url, "range": range_header})
+
+        if range_header is not None and self.honor_ranges:
+            assert range_header.startswith("bytes=")
+            start_raw, end_raw = range_header.removeprefix("bytes=").split("-")
+            start = int(start_raw)
+            end = min(int(end_raw), len(self.payload) - 1)
+            body = bytearray(self.payload[start : end + 1])
+            if start in self.corrupt_starts and body:
+                body = body[: len(body) // 2]
+            delay = self.delays.get(start, 0.0)
+            if delay:
+                time.sleep(delay)
+            return _FakeRangeResponse(
+                status_code=206,
+                headers={
+                    "content-range": f"bytes {start}-{end}/{len(self.payload)}",
+                    "content-length": str(len(body)),
+                    "etag": self.etag,
+                },
+                chunks=[bytes(body[:512]), bytes(body[512:])] if body else [],
+            )
+
+        delay = self.delays.get(0, 0.0)
+        if delay:
+            time.sleep(delay)
+        return _FakeRangeResponse(
+            status_code=200,
+            headers={"content-length": str(len(self.payload)), "etag": self.etag},
+            chunks=[self.payload[:512], self.payload[512:]] if self.payload else [],
+        )
+
+
+class _FakeRangeClient:
+    def __init__(self, server: _FakeRangeServer) -> None:
+        self._server = server
+        self.closed = False
+
+    def __enter__(self) -> _FakeRangeClient:
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        self.closed = True
+        return False
+
+    def close(self) -> None:
+        self.closed = True
+
+    @contextmanager
+    def stream(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        **_kwargs: Any,
+    ) -> Generator[_FakeRangeResponse]:
+        yield self._server.respond(method, url, headers or {})
+
+
+def _patch_range_server(monkeypatch: pytest.MonkeyPatch, server: _FakeRangeServer) -> None:
+    monkeypatch.setattr(sources.httpx, "Client", lambda **_kwargs: _FakeRangeClient(server))
+    monkeypatch.setattr(sources, "_retry_sleep", lambda _attempt: None)
+
+
+def test_fetch_archive_receita_parallel_ranges_assembles_chunks_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = bytes((index * 37 + index // 251) % 256 for index in range(10_000))
+    server = _FakeRangeServer(payload)
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 4096)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "3")
+    # Chunk 1 replies slower than chunk 2 so completion order differs from byte order.
+    server.delays = {4096: 0.05}
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert zlib.crc32(out_path.read_bytes()) == zlib.crc32(payload)
+    assert sorted(request["range"] or "" for request in server.requests) == [
+        "bytes=0-4095",
+        "bytes=4096-8191",
+        "bytes=8192-9999",
+    ]
+    assert all(request["method"] == "GET" for request in server.requests)
+
+    manifest = json.loads((out_path.parent / ".manifest.json").read_text(encoding="utf-8"))
+    assert manifest["Cnaes.zip"] == {
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "etag": '"etag-range"',
+        "size_bytes": len(payload),
+    }
+    leftovers = [p.name for p in out_path.parent.iterdir() if ".download" in p.name]
+    assert leftovers == []
+
+
+def test_fetch_archive_receita_range_ignored_falls_back_to_single_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = bytes((index * 13) % 256 for index in range(9_000))
+    server = _FakeRangeServer(payload, honor_ranges=False)
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 4096)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "3")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert zlib.crc32(out_path.read_bytes()) == zlib.crc32(payload)
+    # Server ignored Range and replied 200 with the full body: no extra chunk requests.
+    assert len(server.requests) == 1
+    assert server.requests[0]["method"] == "GET"
+    manifest = json.loads((out_path.parent / ".manifest.json").read_text(encoding="utf-8"))
+    assert manifest["Cnaes.zip"]["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
+def test_fetch_archive_receita_small_file_stays_single_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"PK\x03\x04small-archive-body"
+    server = _FakeRangeServer(payload, honor_ranges=True)
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "4")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert len(server.requests) == 1
+
+
+def test_fetch_archive_receita_parallel_chunk_size_mismatch_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = bytes(index % 251 for index in range(10_000))
+    server = _FakeRangeServer(payload, corrupt_starts={4096})
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 4096)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "3")
+
+    with pytest.raises(ValueError, match="Download size mismatch"):
+        fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    folder = tmp_path / "raw" / "2026-11"
+    assert not (folder / "Cnaes.zip").exists()
+    assert not (folder / ".manifest.json").exists()
+    assert [p.name for p in folder.iterdir() if ".download" in p.name] == []
+
+
+def test_fetch_archive_receita_parallel_ranges_preserves_zip_crc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cnpj_intel.ingest import iter_archive_rows
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Cnaes.csv", b"0111301;Cultivo de arroz\n0115600;Cultivo de soja\n")
+    payload = buffer.getvalue()
+    server = _FakeRangeServer(payload)
+    _patch_range_server(monkeypatch, server)
+    # Split a tiny ZIP into several ranges so the parallel assembly path is exercised.
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 32)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "4")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert zlib.crc32(out_path.read_bytes()) == zlib.crc32(payload)
+    assert len(server.requests) > 1
+    rows = list(iter_archive_rows(out_path, "Cnaes.zip"))
+    assert rows == [("0111301", "Cultivo de arroz"), ("0115600", "Cultivo de soja")]
+
+
+def test_fetch_archive_receita_parallel_ranges_still_rejects_bad_crc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cnpj_intel.ingest import iter_archive_rows
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr("Cnaes.csv", b"0111301;Cultivo de arroz\n")
+    corrupted = bytearray(buffer.getvalue())
+    corrupted[corrupted.index(b"Cultivo")] ^= 0xFF
+
+    server = _FakeRangeServer(bytes(corrupted))
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 32)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "4")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == bytes(corrupted)
+    with pytest.raises((zipfile.BadZipFile, ValueError), match="CRC"):
+        list(iter_archive_rows(out_path, "Cnaes.zip"))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 2), ("", 2), ("abc", 2), ("1", 1), ("4", 4), ("99", 4), ("-3", 1)],
+)
+def test_download_concurrency_env_clamped(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: int
+) -> None:
+    if raw is None:
+        monkeypatch.delenv("CNPJ_DOWNLOAD_CONCURRENCY", raising=False)
+    else:
+        monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", raw)
+    assert sources._download_concurrency() == expected
+
+
+def test_fetch_archive_receita_concurrency_one_never_sends_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = bytes(index % 251 for index in range(9_000))
+    server = _FakeRangeServer(payload)
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 4096)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "1")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert len(server.requests) == 1
+    assert server.requests[0]["range"] is None
+
+
+class _StreamTracker:
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+        self._lock = threading.Lock()
+
+    def enter(self) -> None:
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+
+    def leave(self) -> None:
+        with self._lock:
+            self.active -= 1
+
+
+class _BarrierRangeServer(_FakeRangeServer):
+    """Holds chunks 1 and 2 at a barrier that only opens after chunk 0 is consumed."""
+
+    def __init__(self, payload: bytes, barrier: threading.Barrier) -> None:
+        super().__init__(payload)
+        self.barrier = barrier
+        self.chunk0_done = threading.Event()
+        self.parallel_starts: list[int] = []
+        self.tracker = _StreamTracker()
+        self._seen_lock = threading.Lock()
+
+    def respond(self, method: str, url: str, headers: dict[str, str]) -> _FakeRangeResponse:
+        range_header = headers.get("Range")
+        start = 0
+        if range_header is not None:
+            start = int(range_header.removeprefix("bytes=").split("-")[0])
+        if start != 0:
+            assert self.chunk0_done.wait(timeout=3.0), "chunk 0 never finished"
+            self.barrier.wait()
+            with self._seen_lock:
+                self.parallel_starts.append(start)
+        response = super().respond(method, url, headers)
+        original_iter = response.iter_bytes
+
+        def iter_bytes(_chunk_size: int = 65536) -> Iterator[bytes]:
+            self.tracker.enter()
+            try:
+                if start != 0:
+                    # Ensure chunks 1 and 2 overlap while streaming their bodies.
+                    time.sleep(0.05)
+                yield from original_iter(_chunk_size)
+            finally:
+                self.tracker.leave()
+                if start == 0:
+                    self.chunk0_done.set()
+
+        response.iter_bytes = iter_bytes
+        return response
+
+
+def test_fetch_archive_receita_concurrency_two_runs_chunks_in_parallel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = bytes((index * 53 + index // 173) % 256 for index in range(12_288))
+    barrier = threading.Barrier(2, timeout=3.0)
+    server = _BarrierRangeServer(payload, barrier)
+    _patch_range_server(monkeypatch, server)
+    monkeypatch.setattr(sources, "DOWNLOAD_RANGE_PART_BYTES", 4096)
+    monkeypatch.setenv("CNPJ_DOWNLOAD_CONCURRENCY", "2")
+
+    out_path = fetch_archive(tmp_path, "2026-11", "Cnaes.zip", mode="receita")
+
+    assert out_path.read_bytes() == payload
+    assert sorted(server.parallel_starts) == [4096, 8192]
+    assert server.tracker.max_active == 2
+    assert server.tracker.active == 0

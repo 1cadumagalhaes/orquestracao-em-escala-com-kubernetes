@@ -1,4 +1,47 @@
-WITH base AS (
+{{ config(
+    materialized='incremental',
+    incremental_strategy='delete+insert',
+    unique_key='compet_month'
+) }}
+
+WITH
+{% if is_incremental() %}
+dirty_months AS (
+    SELECT src.compet_month
+    FROM (
+        SELECT compet_month, max(loaded_at) AS loaded_at
+        FROM {{ ref('stg_estabelecimentos') }}
+        GROUP BY compet_month
+        UNION ALL
+        SELECT compet_month, max(loaded_at) AS loaded_at
+        FROM {{ ref('int_empresas_consenso') }}
+        GROUP BY compet_month
+    ) AS src
+    LEFT JOIN (
+        SELECT compet_month, max(loaded_at) AS loaded_at
+        FROM {{ this }}
+        GROUP BY compet_month
+    ) AS tgt
+        ON src.compet_month = tgt.compet_month
+    WHERE tgt.compet_month IS NULL
+        OR src.loaded_at > tgt.loaded_at
+),
+{% endif %}
+estabelecimentos AS (
+    SELECT *
+    FROM {{ ref('stg_estabelecimentos') }}
+    {% if is_incremental() %}
+    WHERE compet_month IN (SELECT compet_month FROM dirty_months)
+    {% endif %}
+),
+empresas AS (
+    SELECT *
+    FROM {{ ref('int_empresas_consenso') }}
+    {% if is_incremental() %}
+    WHERE compet_month IN (SELECT compet_month FROM dirty_months)
+    {% endif %}
+),
+base AS (
     SELECT
         e.compet_month,
         e.source_file,
@@ -30,8 +73,8 @@ WITH base AS (
         coalesce(c.empresa_conflito, false) AS empresa_conflito,
         (to_date(e.compet_month || '-01', 'YYYY-MM-DD') + interval '1 month - 1 day')::date AS data_referencia,
         e.loaded_at
-    FROM {{ ref('stg_estabelecimentos') }} AS e
-    LEFT JOIN {{ ref('int_empresas_consenso') }} AS c
+    FROM estabelecimentos AS e
+    LEFT JOIN empresas AS c
         ON e.compet_month = c.compet_month
         AND e.cnpj_basico = c.cnpj_basico
     LEFT JOIN {{ ref('stg_cnaes') }} AS cn
