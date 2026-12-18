@@ -10,6 +10,15 @@ labels:
   app.kubernetes.io/part-of: cnpj-intel
   app.kubernetes.io/owner: cnpj-intel
 
+airflowLocalSettings: |-
+  # Pré-carrega kubernetes.client no startup: sem isso a deserialização lazy do
+  # V1Pod (DAT.POD) no API server corre com o primeiro import em outra thread e
+  # falha com ImportError (módulo parcialmente inicializado), devolvendo 500 em
+  # toda leitura de DAG que usa KubernetesPodOperator.
+  import kubernetes.client  # noqa: F401
+
+  __all__: list[str] = []
+
 images:
   airflow:
     repository: k3d-cnpj-registry.localhost:5111/cnpj-intel-airflow

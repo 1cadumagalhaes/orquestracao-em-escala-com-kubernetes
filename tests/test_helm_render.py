@@ -104,6 +104,13 @@ def _airflow_cfg(docs: list[dict[str, Any]]) -> str:
     return cfg
 
 
+def _local_settings(docs: list[dict[str, Any]]) -> str:
+    config_map = _find(docs, kind="ConfigMap", name="airflow-config")
+    settings = config_map["data"]["airflow_local_settings.py"]
+    assert isinstance(settings, str)
+    return settings
+
+
 def _dag_processor_config(cfg: str) -> dict[str, str]:
     parser = configparser.RawConfigParser(strict=False)
     parser.read_string(cfg)
@@ -256,3 +263,10 @@ def test_git_bundle_render_worker_pod_mounts_git_repo_and_bundle_storage() -> No
     assert mounts[GIT_REPO_PATH]["readOnly"] is True
     assert mounts[BUNDLE_STORAGE_PATH]["name"] == "dag-bundles"
     assert _volumes(pod)["dag-bundles"]["emptyDir"]["sizeLimit"] == "1Gi"
+
+
+def test_render_preloads_kubernetes_client_for_pod_deserialization() -> None:
+    docs = _render(BASE_VALUES, GIT_BUNDLE_VALUES)
+    settings = _local_settings(docs)
+    assert "import kubernetes.client" in settings
+    assert "__all__: list[str] = []" in settings
