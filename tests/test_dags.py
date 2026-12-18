@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import cosmos.settings
 import pytest
@@ -15,6 +16,7 @@ from airflow.sdk.definitions.timetables.trigger import CronTriggerTimetable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DAGS_DIR = REPO_ROOT / "dags"
+DAGS_ERROS_DIR = DAGS_DIR / "erros"
 DAGS_CLASSIC_DIR = REPO_ROOT / "dags_classic"
 EXPECTED_DAG_FILES = {
     "synthetic_smoke.py",
@@ -24,6 +26,13 @@ EXPECTED_DAG_FILES = {
     "cnpj_mart_metrics.py",
     "exemplo_basico_taskflow.py",
 }
+EXPECTED_ERROR_DAG_FILES = {
+    "diagnostico_oom.py",
+    "diagnostico_erro_codigo.py",
+    "diagnostico_timeout.py",
+    "diagnostico_pod_k8s.py",
+    "diagnostico_import_error.py",
+}
 EXPECTED_DAG_IDS = {
     "synthetic_smoke",
     "git_bundle_smoke",
@@ -31,6 +40,13 @@ EXPECTED_DAG_IDS = {
     "cnpj_isolated_audit",
     "cnpj_mart_metrics",
     "exemplo_basico_taskflow",
+}
+EXPECTED_ERROR_DAG_IDS = {
+    "diagnostico_oom",
+    "diagnostico_erro_codigo",
+    "diagnostico_timeout",
+    "diagnostico_pod_k8s",
+    "diagnostico_import_error",
 }
 # Authoring-style comparison DAGs: classic `with DAG(...)` instead of `@dag`.
 EXPECTED_CLASSIC_DAG_FILES = {
@@ -124,12 +140,13 @@ def _has_top_level_io_calls(tree: ast.Module) -> bool:
 
 def test_dags_directory_matches_expected_set() -> None:
     assert {p.name for p in _dag_files(DAGS_DIR)} == EXPECTED_DAG_FILES
+    assert {p.name for p in _dag_files(DAGS_ERROS_DIR)} == EXPECTED_ERROR_DAG_FILES
     assert {p.name for p in _dag_files(DAGS_CLASSIC_DIR)} == EXPECTED_CLASSIC_DAG_FILES
 
 
 @pytest.mark.parametrize(
     "dag_file",
-    _dag_files(DAGS_DIR) + _dag_files(DAGS_CLASSIC_DIR),
+    _dag_files(DAGS_DIR) + _dag_files(DAGS_ERROS_DIR) + _dag_files(DAGS_CLASSIC_DIR),
     ids=lambda p: f"{p.parent.name}/{p.name}",
 )
 def test_dag_ast_contract(dag_file: Path) -> None:
@@ -192,7 +209,7 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
 
     bag = DagBag(dag_folder=str(DAGS_DIR))
     assert bag.import_errors == {}
-    assert set(bag.dags.keys()) == EXPECTED_DAG_IDS
+    assert set(bag.dags.keys()) == EXPECTED_DAG_IDS | EXPECTED_ERROR_DAG_IDS
 
     classic_bag = DagBag(dag_folder=str(DAGS_CLASSIC_DIR))
     assert classic_bag.import_errors == {}
@@ -259,3 +276,67 @@ def test_airflow_dagbag_parses_all_dags_cleanly(monkeypatch: pytest.MonkeyPatch)
     assert isinstance(schedule, list)
     scheduled_uris = [getattr(item, "uri", None) for item in schedule]
     assert EXPECTED_MART_ASSET_URI in scheduled_uris
+
+
+@pytest.fixture
+def parsed_bag(monkeypatch: pytest.MonkeyPatch) -> DagBag:
+    monkeypatch.setenv("AIRFLOW__CORE__LOAD_EXAMPLES", "False")
+    monkeypatch.setenv("AIRFLOW__COSMOS__ENABLE_CACHE_DBT_LS", "false")
+    monkeypatch.setattr(cosmos.settings, "enable_cache_dbt_ls", False)
+    return DagBag(dag_folder=str(DAGS_DIR))
+
+
+def test_diagnostico_dags_common_contract(parsed_bag: DagBag) -> None:
+    assert parsed_bag.import_errors == {}
+    for dag_id in sorted(EXPECTED_ERROR_DAG_IDS):
+        dag_obj = parsed_bag.dags[dag_id]
+        assert getattr(dag_obj, "schedule", None) is None
+        assert dag_obj.catchup is False
+        assert dag_obj.is_paused_upon_creation is True
+        assert "diagnostico" in dag_obj.tags
+
+
+def test_diagnostico_oom_task_resources(parsed_bag: DagBag) -> None:
+    dag_obj = parsed_bag.dags["diagnostico_oom"]
+    task_obj: Any = dag_obj.get_task("alocar_ate_oom")
+    assert task_obj.retries == 0
+    assert getattr(task_obj.on_finish_action, "value", task_obj.on_finish_action) == "keep_pod"
+    assert task_obj.container_resources is not None
+    assert task_obj.container_resources.limits["memory"] == "64Mi"
+
+
+def test_diagnostico_pod_k8s_imagepull_failure(parsed_bag: DagBag) -> None:
+    dag_obj = parsed_bag.dags["diagnostico_pod_k8s"]
+    task_obj: Any = dag_obj.get_task("executar_imagem_inexistente")
+    assert task_obj.startup_timeout_seconds == 45
+    assert getattr(task_obj.on_finish_action, "value", task_obj.on_finish_action) == "keep_pod"
+    assert task_obj.image is not None
+    assert task_obj.image.endswith("cnpj-intel-imagem-inexistente:v999")
+
+
+def test_diagnostico_timeout_execution_timeout(parsed_bag: DagBag) -> None:
+    dag_obj = parsed_bag.dags["diagnostico_timeout"]
+    task_obj: Any = dag_obj.get_task("executar_consulta_lenta")
+    assert task_obj.execution_timeout == timedelta(seconds=15)
+    assert task_obj.retries == 0
+
+
+def test_diagnostico_erro_codigo_retry(parsed_bag: DagBag) -> None:
+    dag_obj = parsed_bag.dags["diagnostico_erro_codigo"]
+    task_obj: Any = dag_obj.get_task("validar_schema_cnpj")
+    assert task_obj.retries == 1
+
+
+def test_diagnostico_import_error_breaks_parsing_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CNPJ_SIMULAR_IMPORT_ERROR", "1")
+    spec = importlib.util.spec_from_file_location(
+        "dags_diagnostico_import_error_under_test",
+        DAGS_ERROS_DIR / "diagnostico_import_error.py",
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with pytest.raises(ModuleNotFoundError):
+        spec.loader.exec_module(module)

@@ -77,6 +77,24 @@ Cinco DAGs, todas escritas só com o Task SDK (`@dag` / `@task` / `@task.kuberne
 | `cnpj_pipeline` | mapeamento dinâmico do mês → `DbtTaskGroup` (Cosmos WATCHER) → `publish_mart_asset` |
 | `cnpj_mart_metrics` | agendada pelo Asset, emite as métricas do mart |
 | `cnpj_isolated_audit` | `@task.kubernetes` em imagem `python:3.13-slim` isolada |
+| `exemplo_basico_taskflow` | comparação didática entre TaskFlow e DAG clássica |
+
+Em `dags/erros/` ficam cinco DAGs didáticas de diagnóstico (Aula 5), todas pausadas por padrão e sem schedule:
+
+| DAG | Para que serve |
+|---|---|
+| `diagnostico_oom` | aloca memória além de `64Mi` para provocar `OOMKilled` (exit code 137) |
+| `diagnostico_erro_codigo` | simula schema drift com `retries=1` e `on_failure_callback` |
+| `diagnostico_timeout` | estoura `execution_timeout` de 15s e observa `AirflowTaskTimeout` |
+| `diagnostico_pod_k8s` | usa imagem `:v999` inexistente para provocar `ImagePullBackOff` |
+| `diagnostico_import_error` | só quebra o parsing quando `CNPJ_SIMULAR_IMPORT_ERROR=1` |
+
+Para ligar/desligar o erro de import da `diagnostico_import_error` no Dag Processor:
+
+```bash
+kubectl -n airflow set env deploy/airflow-dag-processor CNPJ_SIMULAR_IMPORT_ERROR=1
+kubectl -n airflow set env deploy/airflow-dag-processor CNPJ_SIMULAR_IMPORT_ERROR-
+```
 
 ## Portas em `127.0.0.1`
 
