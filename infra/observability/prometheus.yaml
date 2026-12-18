@@ -74,6 +74,9 @@ data:
       - job_name: kube-state-metrics
         static_configs:
           - targets: [kube-state-metrics.monitoring.svc:8080]
+      - job_name: postgres-exporter
+        static_configs:
+          - targets: [postgres-exporter.monitoring.svc:9187]
       - job_name: kubernetes-kubelet-resource
         scheme: https
         tls_config:
@@ -147,6 +150,26 @@ data:
               description: "Container {{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) terminated with OOMKilled."
               runbook_url: "https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes/blob/main/GUIA.md#observabilidade"
               dashboard_url: "http://127.0.0.1:13000/d/kubernetes-health/kubernetes-saude-do-cluster"
+          - alert: PostgresExporterDown
+            expr: up{job="postgres-exporter"} == 0 or pg_up == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "PostgreSQL exporter target is down"
+              description: "Prometheus cannot scrape postgres-exporter or pg_up reports the PostgreSQL server is unavailable."
+              runbook_url: "https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes/blob/main/GUIA.md#observabilidade"
+              dashboard_url: "http://127.0.0.1:13000/d/postgres-health/postgresql-saude-and-warehouse"
+          - alert: PostgresConnectionsHigh
+            expr: sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) > 0.8
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "PostgreSQL connections near max_connections"
+              description: "More than 80% of pg_settings_max_connections is in use by pg_stat_database_numbackends."
+              runbook_url: "https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes/blob/main/GUIA.md#observabilidade"
+              dashboard_url: "http://127.0.0.1:13000/d/postgres-health/postgresql-saude-and-warehouse"
 ---
 apiVersion: v1
 kind: ServiceAccount

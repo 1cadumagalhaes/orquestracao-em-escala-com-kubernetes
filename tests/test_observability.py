@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 OBS_DIR = REPO_ROOT / "infra" / "observability"
 PROMETHEUS_YAML = OBS_DIR / "prometheus.yaml"
 KSM_YAML = OBS_DIR / "kube-state-metrics.yaml"
+POSTGRES_EXPORTER_YAML = OBS_DIR / "postgres-exporter.yaml"
 DASHBOARDS_YAML = OBS_DIR / "dashboards.yaml"
 GRAFANA_VALUES_YAML = OBS_DIR / "grafana-values.yaml"
 CI_YAML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -125,6 +126,82 @@ def test_kube_state_metrics_manifest_and_pss_restricted() -> None:
     }
 
 
+def test_postgres_exporter_manifest_and_pss_restricted() -> None:
+    namespace = _find(_load_docs(PROMETHEUS_YAML), kind="Namespace", name="monitoring")
+    assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+
+    docs = _load_docs(POSTGRES_EXPORTER_YAML)
+    expected_labels = {
+        "app.kubernetes.io/name": "postgres-exporter",
+        "app.kubernetes.io/part-of": "cnpj-intel",
+        "app.kubernetes.io/owner": "cnpj-intel",
+    }
+
+    svc = _find(docs, kind="Service", name="postgres-exporter")
+    assert svc["metadata"]["namespace"] == "monitoring"
+    for key, value in expected_labels.items():
+        assert svc["metadata"]["labels"][key] == value
+    assert svc["spec"]["type"] == "ClusterIP"
+    assert svc["spec"]["selector"] == {"app": "postgres-exporter"}
+    assert {p["name"]: p["port"] for p in svc["spec"]["ports"]} == {"http-metrics": 9187}
+
+    dep = _find(docs, kind="Deployment", name="postgres-exporter")
+    assert dep["metadata"]["namespace"] == "monitoring"
+    for key, value in expected_labels.items():
+        assert dep["metadata"]["labels"][key] == value
+    assert dep["spec"]["replicas"] == 1
+    template = dep["spec"]["template"]
+    assert template["metadata"]["labels"]["app"] == "postgres-exporter"
+    for key, value in expected_labels.items():
+        assert template["metadata"]["labels"][key] == value
+
+    pod_spec = template["spec"]
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["securityContext"] == {
+        "runAsNonRoot": True,
+        "runAsUser": 65534,
+        "runAsGroup": 65534,
+        "fsGroup": 65534,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+
+    container = pod_spec["containers"][0]
+    assert container["name"] == "postgres-exporter"
+    assert container["image"] == (
+        "quay.io/prometheuscommunity/postgres-exporter:v0.17.1"
+        "@sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17"
+    )
+    assert container["env"] == [
+        {
+            "name": "DATA_SOURCE_NAME",
+            "valueFrom": {"secretKeyRef": {"name": "postgres-exporter-auth", "key": "dsn"}},
+        }
+    ]
+    assert container["ports"] == [{"name": "http-metrics", "containerPort": 9187}]
+    assert container["startupProbe"] == {
+        "httpGet": {"path": "/", "port": "http-metrics"},
+        "periodSeconds": 5,
+        "failureThreshold": 12,
+    }
+    assert container["livenessProbe"] == {
+        "httpGet": {"path": "/", "port": "http-metrics"},
+        "periodSeconds": 15,
+    }
+    assert container["readinessProbe"] == {
+        "httpGet": {"path": "/", "port": "http-metrics"},
+        "periodSeconds": 10,
+    }
+    assert container["resources"] == {
+        "requests": {"cpu": "25m", "memory": "32Mi"},
+        "limits": {"cpu": "200m", "memory": "128Mi"},
+    }
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+
+
 def test_prometheus_rbac_scrapes_and_alerts() -> None:
     docs = _load_docs(PROMETHEUS_YAML)
 
@@ -164,10 +241,14 @@ def test_prometheus_rbac_scrapes_and_alerts() -> None:
         "prometheus",
         "airflow-statsd",
         "kube-state-metrics",
+        "postgres-exporter",
         "kubernetes-kubelet-resource",
     }
     assert jobs["kube-state-metrics"]["static_configs"] == [
         {"targets": ["kube-state-metrics.monitoring.svc:8080"]}
+    ]
+    assert jobs["postgres-exporter"]["static_configs"] == [
+        {"targets": ["postgres-exporter.monitoring.svc:9187"]}
     ]
 
     kubelet_job = jobs["kubernetes-kubelet-resource"]
@@ -191,7 +272,12 @@ def test_prometheus_rbac_scrapes_and_alerts() -> None:
     }
     assert "cnpj-platform" in groups
     platform_rules = {r["alert"]: r for r in groups["cnpj-platform"]}
-    assert set(platform_rules) == {"AirflowDagImportErrors", "KubernetesContainerOomKilled"}
+    assert set(platform_rules) == {
+        "AirflowDagImportErrors",
+        "KubernetesContainerOomKilled",
+        "PostgresExporterDown",
+        "PostgresConnectionsHigh",
+    }
     assert platform_rules["AirflowDagImportErrors"]["labels"]["severity"] == "critical"
     assert (
         "airflow-health" in platform_rules["AirflowDagImportErrors"]["annotations"]["dashboard_url"]
@@ -201,6 +287,18 @@ def test_prometheus_rbac_scrapes_and_alerts() -> None:
         "kubernetes-health"
         in platform_rules["KubernetesContainerOomKilled"]["annotations"]["dashboard_url"]
     )
+    pg_down = platform_rules["PostgresExporterDown"]
+    assert pg_down["expr"] == 'up{job="postgres-exporter"} == 0 or pg_up == 0'
+    assert pg_down["for"] == "1m"
+    assert pg_down["labels"]["severity"] == "critical"
+    assert "postgres-health" in pg_down["annotations"]["dashboard_url"]
+    pg_conns = platform_rules["PostgresConnectionsHigh"]
+    assert pg_conns["expr"] == (
+        "sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) > 0.8"
+    )
+    assert pg_conns["for"] == "2m"
+    assert pg_conns["labels"]["severity"] == "warning"
+    assert "postgres-health" in pg_conns["annotations"]["dashboard_url"]
     for rule in platform_rules.values():
         assert rule["annotations"]["runbook_url"].endswith("GUIA.md#observabilidade")
 
@@ -220,8 +318,9 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
     dash_docs = _load_docs(DASHBOARDS_YAML)
     airflow_cm = _find(dash_docs, kind="ConfigMap", name="airflow-health-dashboard")
     k8s_cm = _find(dash_docs, kind="ConfigMap", name="kubernetes-health-dashboard")
+    pg_cm = _find(dash_docs, kind="ConfigMap", name="postgres-health-dashboard")
 
-    for cm in (cnpj_cm, airflow_cm, k8s_cm):
+    for cm in (cnpj_cm, airflow_cm, k8s_cm, pg_cm):
         assert cm["metadata"]["namespace"] == "monitoring"
         assert cm["metadata"]["labels"]["grafana_dashboard"] == "1"
         assert cm["metadata"]["labels"]["app.kubernetes.io/part-of"] == "cnpj-intel"
@@ -233,9 +332,12 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
     k8s_dash = _load_dashboard(k8s_cm, "kubernetes-health.json")
     assert k8s_dash["uid"] == "kubernetes-health"
 
+    pg_dash = _load_dashboard(pg_cm, "postgres-health.json")
+    assert pg_dash["uid"] == "postgres-health"
+
     expected_datasource = {"type": "prometheus", "uid": "${datasource}"}
 
-    for dash in (airflow_dash, k8s_dash):
+    for dash in (airflow_dash, k8s_dash, pg_dash):
         assert dash["schemaVersion"] == 39
         assert dash["graphTooltip"] == 1
         assert dash["editable"] is False
@@ -252,6 +354,7 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
         assert "/d/cnpj-demo" in link_urls
         assert "/d/airflow-health" in link_urls
         assert "/d/kubernetes-health" in link_urls
+        assert "/d/postgres-health" in link_urls
         assert any(url.endswith("GUIA.md#observabilidade") for url in link_urls)
 
         rows = [p for p in dash["panels"] if p.get("type") == "row"]
@@ -294,6 +397,27 @@ def test_dashboards_are_valid_json_and_bound_to_prometheus() -> None:
     k8s_exprs = [target["expr"] for panel in k8s_data_panels for target in panel["targets"]]
     assert sum("$namespace" in expr for expr in k8s_exprs) >= 6
 
+    pg_templating = pg_dash["templating"]["list"]
+    datname_vars = [v for v in pg_templating if v.get("name") == "datname"]
+    assert len(datname_vars) == 1
+    datname_var = datname_vars[0]
+    assert datname_var["type"] == "query"
+    assert datname_var["datasource"] == expected_datasource
+    assert datname_var["query"]["query"] == (
+        'label_values(pg_stat_database_numbackends{datname!~"template.*"}, datname)'
+    )
+    assert datname_var["multi"] is True
+    assert datname_var["includeAll"] is True
+    assert datname_var["allValue"] == ".*"
+
+    pg_rows = [p for p in pg_dash["panels"] if p.get("type") == "row"]
+    assert [row["gridPos"]["y"] for row in pg_rows] == [0, 5, 15, 25]
+    pg_data_panels = [p for p in pg_dash["panels"] if p.get("type") != "row"]
+    assert len(pg_data_panels) == 12
+    assert any(p["type"] == "table" for p in pg_data_panels)
+    pg_exprs = [target["expr"] for panel in pg_data_panels for target in panel["targets"]]
+    assert sum("$datname" in expr for expr in pg_exprs) >= 6
+
 
 def test_grafana_values_and_ci_wiring() -> None:
     values = yaml.safe_load(GRAFANA_VALUES_YAML.read_text(encoding="utf-8"))
@@ -308,12 +432,15 @@ def test_grafana_values_and_ci_wiring() -> None:
     assert providers["airflow"]["options"]["path"] == "/var/lib/grafana/dashboards/airflow"
     assert providers["kubernetes"]["folder"] == "Kubernetes"
     assert providers["kubernetes"]["options"]["path"] == "/var/lib/grafana/dashboards/kubernetes"
+    assert providers["postgres"]["folder"] == "PostgreSQL"
+    assert providers["postgres"]["options"]["path"] == "/var/lib/grafana/dashboards/postgres"
 
     assert values["dashboardsConfigMaps"] == {
         "lab": "cnpj-demo-dashboard",
         "airflow": "airflow-health-dashboard",
         "kubernetes": "kubernetes-health-dashboard",
         "mart": "cnpj-mart-dashboard",
+        "postgres": "postgres-health-dashboard",
     }
 
     ci = yaml.safe_load(CI_YAML.read_text(encoding="utf-8"))
@@ -323,6 +450,7 @@ def test_grafana_values_and_ci_wiring() -> None:
     )
     assert "infra/observability/prometheus.yaml" in validate_cmd
     assert "infra/observability/kube-state-metrics.yaml" in validate_cmd
+    assert "infra/observability/postgres-exporter.yaml" in validate_cmd
     assert "infra/observability/dashboards.yaml" in validate_cmd
 
 

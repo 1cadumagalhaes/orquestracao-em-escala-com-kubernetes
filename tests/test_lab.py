@@ -32,6 +32,7 @@ from cnpj_intel.lab.preflight import (
 from cnpj_intel.lab.secrets import (
     SECRET_GENERATORS,
     build_airflow_secrets,
+    build_postgres_exporter_secret,
     build_warehouse_secrets,
     ensure_local_secrets,
 )
@@ -268,6 +269,17 @@ def test_secrets_generation_and_payload_builders(tmp_path: Path) -> None:
     }
     auth_json = json.loads(airflow_secrets["airflow-admin-auth"]["simple-auth-passwords.json"])
     assert auth_json == {"admin": first["airflow-admin-password"]}
+
+
+def test_build_postgres_exporter_secret_url_encodes_password() -> None:
+    payload = build_postgres_exporter_secret({"postgres-password": "p@ss:w/ord#?%"})
+
+    assert payload == {
+        "dsn": (
+            "postgresql://postgres:p%40ss%3Aw%2Ford%23%3F%25"
+            "@postgres.data.svc.cluster.local:5432/postgres?sslmode=disable"
+        )
+    }
 
 
 @pytest.mark.parametrize(
@@ -584,7 +596,11 @@ def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = LabPaths.from_root(tmp_path)
-    secrets = {"grafana-admin-password": "pw", "grafana-db-password": "pw-ro"}
+    secrets = {
+        "postgres-password": "pw-pg",
+        "grafana-admin-password": "pw",
+        "grafana-db-password": "pw-ro",
+    }
     kubectl_args: list[list[str]] = []
     rollouts: list[tuple[str, str]] = []
     run_cmds: list[list[str]] = []
@@ -615,6 +631,7 @@ def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
     assert [Path(item).name for item in applied] == [
         "prometheus.yaml",
         "kube-state-metrics.yaml",
+        "postgres-exporter.yaml",
         "dashboards.yaml",
     ]
     assert all(Path(item).parent == paths.root / "infra/observability" for item in applied)
@@ -622,10 +639,15 @@ def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
     assert rollouts == [
         ("monitoring", "deployment/prometheus"),
         ("monitoring", "deployment/kube-state-metrics"),
+        ("monitoring", "deployment/postgres-exporter"),
         ("monitoring", "deployment/grafana"),
     ]
-    # O datasource do Postgres vem por Secret (sem senha em ConfigMap/values).
-    assert secrets_applied == ["grafana-admin-auth", "grafana-postgres-datasource"]
+    # O datasource do Postgres e o DSN do exporter vêm por Secret (sem senha em ConfigMap).
+    assert secrets_applied == [
+        "postgres-exporter-auth",
+        "grafana-admin-auth",
+        "grafana-postgres-datasource",
+    ]
     helm_upgrade = next(cmd for cmd in run_cmds if cmd[:3] == ["helm", "upgrade", "--install"])
     assert helm_upgrade[3] == "grafana"
     assert "grafana/grafana" in helm_upgrade
@@ -653,6 +675,8 @@ def _install_observability_fakes(
                 return _FakeResponse(_query_payload("4"))
             if 'kube_node_status_condition{condition="Ready",status="true"}' in query:
                 return _FakeResponse(_query_payload(node_ready_value))
+            if query == "pg_up":
+                return _FakeResponse(_query_payload("1"))
             raise AssertionError(f"unexpected PromQL: {query}")
         if url.endswith("/api/v1/alerts"):
             return _FakeResponse(
@@ -719,7 +743,8 @@ def test_smoke_observability_checks_three_metrics_three_dashboards_and_alert(
     paths = LabPaths.from_root(tmp_path)
     _write_grafana_password(paths)
     queries, client_paths = _install_observability_fakes(
-        monkeypatch, ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health"]
+        monkeypatch,
+        ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health", "postgres-health"],
     )
 
     summary = smoke_observability(paths)
@@ -728,11 +753,13 @@ def test_smoke_observability_checks_three_metrics_three_dashboards_and_alert(
         "cnpj_pipeline_mart_estabelecimentos",
         "airflow_dagbag_size",
         'sum(kube_node_status_condition{condition="Ready",status="true"})',
+        "pg_up",
     }
     assert "/api/health" in " ".join(client_paths)
     assert any(path.endswith("/api/datasources/uid/prometheus") for path in client_paths)
     assert any(path.endswith("/api/search") for path in client_paths)
-    assert "cnpj-demo, cnpj-mart, airflow-health, kubernetes-health" in summary
+    assert "cnpj-demo, cnpj-mart, airflow-health, kubernetes-health, postgres-health" in summary
+    assert "pg_up=1.0" in summary
     assert "CnpjMartEstabelecimentosAtivos" in summary
     log_text = paths.alerts_log.read_text(encoding="utf-8")
     assert "CnpjMartEstabelecimentosAtivos" in log_text
@@ -759,7 +786,7 @@ def test_smoke_observability_fails_when_health_metric_stays_zero(
     _write_grafana_password(paths)
     _install_observability_fakes(
         monkeypatch,
-        ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health"],
+        ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health", "postgres-health"],
         node_ready_value="0",
     )
     ticks = iter(range(0, 1000, 10))
@@ -959,7 +986,11 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
         "airflow-jwt-secret",
         "airflow-webserver-secret",
     }
-    assert by_ns["monitoring"] == ["grafana-admin-auth", "grafana-postgres-datasource"]
+    assert by_ns["monitoring"] == [
+        "grafana-admin-auth",
+        "grafana-postgres-datasource",
+        "postgres-exporter-auth",
+    ]
 
     applied_files = [
         args[args.index("-f") + 1] for args in kubectl_args if "apply" in args and "-f" in args
@@ -1022,6 +1053,7 @@ def test_deploy_argo_generates_secrets_when_omitted(
 
     assert (paths.secrets_dir / "grafana-admin-password").is_file()
     assert ("monitoring", "grafana-admin-auth") in applied_secrets
+    assert ("monitoring", "postgres-exporter-auth") in applied_secrets
 
 
 def test_smoke_argo_checks_http_18443_six_apps_and_workflow(

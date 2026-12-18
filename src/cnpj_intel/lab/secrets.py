@@ -187,6 +187,17 @@ def build_grafana_datasource_secret(values: Mapping[str, str]) -> dict[str, str]
     return {"postgres.yaml": yaml.safe_dump(datasource, sort_keys=False)}
 
 
+def build_postgres_exporter_secret(values: Mapping[str, str]) -> dict[str, str]:
+    """Render the postgres-exporter DSN pointing at the local PostgreSQL superuser."""
+    password = quote(values["postgres-password"], safe="")
+    return {
+        "dsn": (
+            f"postgresql://postgres:{password}"
+            "@postgres.data.svc.cluster.local:5432/postgres?sslmode=disable"
+        )
+    }
+
+
 def build_airflow_secrets(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """Build Secret payloads for namespace `airflow`."""
     airflow_pw = quote(values["airflow-db-password"], safe="")

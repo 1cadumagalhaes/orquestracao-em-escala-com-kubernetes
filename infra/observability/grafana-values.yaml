@@ -113,9 +113,18 @@ dashboardProviders:
         folder: Kubernetes
         options:
           path: /var/lib/grafana/dashboards/kubernetes
+  postgres.yaml:
+    apiVersion: 1
+    providers:
+      - name: postgres
+        type: file
+        folder: PostgreSQL
+        options:
+          path: /var/lib/grafana/dashboards/postgres
 
 dashboardsConfigMaps:
   lab: cnpj-demo-dashboard
   mart: cnpj-mart-dashboard
   airflow: airflow-health-dashboard
   kubernetes: kubernetes-health-dashboard
+  postgres: postgres-health-dashboard

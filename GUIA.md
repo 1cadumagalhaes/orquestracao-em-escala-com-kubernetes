@@ -14,8 +14,8 @@ Quando o laboratório estiver no ar (`uv run cnpj-lab up --modules all` ou módu
 |---|---|---|
 | **Airflow 3 UI / API** | `http://127.0.0.1:18080` | Usuário `admin`; senha em `.local/secrets/airflow-admin-password` |
 | **WhoDB (SQL UI)** | `http://127.0.0.1:18081` | Perfis pré-carregados: `warehouse`, `airflow`, `keda_queue` |
-| **Grafana** | `http://127.0.0.1:13000/d/cnpj-demo` | Usuário `admin`; senha em `.local/secrets/grafana-admin-password`. Também `/d/airflow-health` e `/d/kubernetes-health` |
-| **Prometheus** | `http://127.0.0.1:19090` | Métricas StatsD, `kube-state-metrics` e kubelet; regras de alerta de CNPJ, Airflow e Kubernetes |
+| **Grafana** | `http://127.0.0.1:13000/d/cnpj-demo` | Usuário `admin`; senha em `.local/secrets/grafana-admin-password`. Também `/d/airflow-health`, `/d/kubernetes-health` e `/d/postgres-health` |
+| **Prometheus** | `http://127.0.0.1:19090` | Métricas StatsD, `kube-state-metrics`, `postgres-exporter` e kubelet; regras de alerta de CNPJ, Airflow, Kubernetes e PostgreSQL |
 | **Argo CD UI** | `http://127.0.0.1:18443` | Usuário `admin`; senha inicial decodificada por `uv run cnpj-lab status --show-passwords` (secret `argocd/argocd-initial-admin-secret`) |
 | **Registry OCI local** | `127.0.0.1:5111` | Espelho interno dentro do `k3s`: `k3d-cnpj-registry.localhost:5000` |
 | **PostgreSQL interno** | `postgres.data.svc.cluster.local:5432` | Bancos isolados: `airflow`, `warehouse`, `keda_queue` |
@@ -407,7 +407,7 @@ O repositório executa três jobs automáticos a cada `push` ou `pull_request` e
      - `apache-airflow/airflow` (`1.22.0`) com `infra/airflow/values.yaml` e com o overlay `infra/airflow/values-git-bundle.yaml`;
      - `kedacore/keda` (`2.17.2`) com `infra/keda/values.yaml`;
      - `grafana/grafana` (`8.11.3`) com `infra/observability/grafana-values.yaml`.
-   - Valida com `kubeconform -strict` todos os manifestos raw (`infra/warehouse/*.yaml`, `infra/fundamentals/namespace.yaml`, `infra/keda/workloads.yaml`, `infra/observability/prometheus.yaml`, `infra/observability/kube-state-metrics.yaml`, `infra/observability/dashboards.yaml`, `infra/argo/demo/namespace.yaml`, `infra/argo/executor-rbac.yaml`, `infra/argo/argocd-ui.yaml`) e com `kubeconform -strict -ignore-missing-schemas` os manifestos Argo CD (`infra/argo/root-app.yaml`, `infra/argo/apps/*.yaml`).
+   - Valida com `kubeconform -strict` todos os manifestos raw (`infra/warehouse/*.yaml`, `infra/fundamentals/namespace.yaml`, `infra/keda/workloads.yaml`, `infra/observability/prometheus.yaml`, `infra/observability/kube-state-metrics.yaml`, `infra/observability/postgres-exporter.yaml`, `infra/observability/dashboards.yaml`, `infra/argo/demo/namespace.yaml`, `infra/argo/executor-rbac.yaml`, `infra/argo/argocd-ui.yaml`) e com `kubeconform -strict -ignore-missing-schemas` os manifestos Argo CD (`infra/argo/root-app.yaml`, `infra/argo/apps/*.yaml`).
 3. **`docker-build`:** valida o build da imagem OCI a partir do `Dockerfile`.
 
 Para rodar a mesma verificação Python localmente antes de abrir PR:
@@ -477,17 +477,20 @@ A observabilidade fecha o ciclo entre dados no warehouse e métricas/alertas em 
    - `cnpj_pipeline_mart_estabelecimentos`
    - `cnpj_pipeline_mart_empresas_distintas`
    - `cnpj_pipeline_mart_conflitos`
-2. **Armazenamento e Alertas (Prometheus `v2.55.1`):** Definido em `infra/observability/prometheus.yaml` (`http://127.0.0.1:19090`), faz scrape em três fontes — `airflow-statsd.airflow.svc:9102` (job `airflow-statsd`), `kube-state-metrics.monitoring.svc:8080` (job `kube-state-metrics`) e o kubelet via proxy do API server em `/api/v1/nodes/<node>/proxy/metrics/resource` (job `kubernetes-kubelet-resource`) — e avalia as regras de alerta nos grupos `cnpj-demo` e `cnpj-platform` (todas com `runbook_url` e `dashboard_url`):
+2. **Armazenamento e Alertas (Prometheus `v2.55.1`):** Definido em `infra/observability/prometheus.yaml` (`http://127.0.0.1:19090`), faz scrape em quatro fontes — `airflow-statsd.airflow.svc:9102` (job `airflow-statsd`), `kube-state-metrics.monitoring.svc:8080` (job `kube-state-metrics`), `postgres-exporter.monitoring.svc:9187` (job `postgres-exporter`, `v0.17.1`) e o kubelet via proxy do API server em `/api/v1/nodes/<node>/proxy/metrics/resource` (job `kubernetes-kubelet-resource`) — e avalia as regras de alerta nos grupos `cnpj-demo` e `cnpj-platform` (todas com `runbook_url` e `dashboard_url`):
    - `CnpjMartEstabelecimentosAtivos` (`cnpj_pipeline_mart_estabelecimentos > 0` por `1m`, severidade `info`)
    - `CnpjDemoVolumeAcimaDoLimiar` (`cnpj_pipeline_mart_estabelecimentos > 300` por `1m`, severidade `warning` — limiar didático do exercício)
    - `AirflowStatsdTargetDown` (`up{job="airflow-statsd"} == 0` por `1m`, severidade `critical`)
    - `AirflowDagImportErrors` (`airflow_dag_processing_import_errors > 0` por `1m`, severidade `critical`) — pega a DAG travada por erro de import antes de você abrir a UI
    - `KubernetesContainerOomKilled` (container com `kube_pod_container_status_terminated_reason{reason="OOMKilled"} == 1` ou `..._last_terminated_reason{reason="OOMKilled"} == 1` por `1m`, severidade `warning`) — o pod que estourou o limite de memória em vez de simplesmente desaparecer
-3. **Visualização (Grafana `11.6.0`):** Implantado via Helm chart `8.11.3` (`infra/observability/grafana-values.yaml`) com datasource Prometheus (`uid=prometheus`) e três dashboards provisionados por `infra/observability/dashboards.yaml` (login `admin`, senha em `.local/secrets/grafana-admin-password`):
+   - `PostgresExporterDown` (`up{job="postgres-exporter"} == 0 or pg_up == 0` por `1m`, severidade `critical`) — exporter fora do ar ou servidor PostgreSQL indisponível
+   - `PostgresConnectionsHigh` (`sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) > 0.8` por `2m`, severidade `warning`) — mais de 80% do `max_connections` em uso
+3. **Visualização (Grafana `11.6.0`):** Implantado via Helm chart `8.11.3` (`infra/observability/grafana-values.yaml`) com datasource Prometheus (`uid=prometheus`) e quatro dashboards provisionados por `infra/observability/dashboards.yaml` (login `admin`, senha em `.local/secrets/grafana-admin-password`):
    - **CNPJ Mart** (`/d/cnpj-demo`): Estabelecimentos, Empresas distintas e Conflitos. No conjunto `demo` os três painéis exibem **`2 K`**, **`1 K`** e **`2`**.
    - **Airflow — Saúde & Execução** (`/d/airflow-health`): DAGs carregadas, erros de import, tempo de parse, tasks concluídas, asset updates, heartbeats, latência do scheduler, slots do `KubernetesExecutor`, pools e throughput — a saúde do orquestrador sem abrir a UI do Airflow.
    - **Kubernetes — Saúde do Cluster** (`/d/kubernetes-health`): nodes `Ready`, pods `Running`/`Pending`/`Failed`, containers `OOMKilled`, CPU e RAM por node e por namespace, top 10 pods por memória e restarts — tudo vindo de `kube-state-metrics` e do kubelet.
    - **CNPJ — Mercado de Empresas** (`/d/cnpj-mart`): dashboard de **negócio**, lendo `marts` direto no Postgres (datasource `uid=cnpj-warehouse`, papel `grafana_ro`) com filtros `compet` e `uf`. Traz totais nacionais, ranking de UF com desvio vs. média, top CNAEs, porte, idade, matriz/filial, frescor da última carga e qualidade de vínculo.
+   - **PostgreSQL — Saúde & Warehouse** (`/d/postgres-health`): `pg_up`, conexões ativas, uso de `max_connections`, cache hit ratio, deadlocks, tamanho total, transações e tuplas por segundo, blocos em cache vs. disco, spill temporário, ranking de tamanho por banco e tabela de saúde por banco — tudo vindo do `postgres-exporter` (`v0.17.1`), com filtro `$datname`.
 
 #### Dashboard de negócio: aditividade e frescor
 
@@ -501,7 +504,7 @@ O painel `/d/cnpj-mart` existe para ensinar as duas armadilhas clássicas de BI 
 
 O acesso é **somente leitura** por contrato: o papel `grafana_ro` nasce no `infra/warehouse/postgres.yaml` (init do banco) e é reaplicado por `cnpj-lab up` em clusters já inicializados, com `default_transaction_read_only=on`, `statement_timeout=30s` e `SELECT` apenas em `marts.*` e `raw.ingestion_runs` — nenhum painel alcança `staging`/`intermediate` (garantido por teste em `tests/test_observability.py`).
 
-Valide as três métricas de saúde no Prometheus, os datasources (`prometheus` e `cnpj-warehouse`), os **quatro dashboards** (`cnpj-demo`, `cnpj-mart`, `airflow-health`, `kubernetes-health`) e o disparo de alerta (gravando registro em `.local/alerts/alertas.log`):
+Valide as quatro métricas de saúde no Prometheus (`cnpj_pipeline_mart_estabelecimentos`, `airflow_dagbag_size`, `kube_node_status_condition` e `pg_up`), os datasources (`prometheus` e `cnpj-warehouse`), os **cinco dashboards** (`cnpj-demo`, `cnpj-mart`, `airflow-health`, `kubernetes-health`, `postgres-health`) e o disparo de alerta (gravando registro em `.local/alerts/alertas.log`):
 
 ```bash
 uv run cnpj-lab smoke --target observability
