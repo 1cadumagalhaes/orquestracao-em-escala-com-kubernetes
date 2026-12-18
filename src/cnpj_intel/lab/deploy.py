@@ -513,6 +513,16 @@ def deploy_argo(paths: LabPaths, secrets: Mapping[str, str] | None = None) -> No
         timeout=180,
     )
     _kubectl(paths, ["apply", "-f", str(paths.root / "infra/argo/executor-rbac.yaml")])
+    _kubectl(
+        paths,
+        [
+            "apply",
+            "--server-side",
+            "--force-conflicts",
+            "-f",
+            str(paths.root / "infra/argo/argo-workflows-ui.yaml"),
+        ],
+    )
 
     _kubectl(
         paths,
@@ -548,6 +558,7 @@ def deploy_argo(paths: LabPaths, secrets: Mapping[str, str] | None = None) -> No
         ["wait", "--for=condition=Available", "deployment", "--all", "-n", "argo", "--timeout=5m"],
         timeout=310,
     )
+    _rollout_status(paths, "argo", "deployment/argo-server")
     _kubectl(paths, ["apply", "-f", str(paths.root / "infra/argo/root-app.yaml")])
 
 

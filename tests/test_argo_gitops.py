@@ -12,6 +12,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CLUSTER_YAML = REPO_ROOT / "infra" / "k3d" / "cluster.yaml"
 AIRFLOW_VALUES_YAML = REPO_ROOT / "infra" / "airflow" / "values.yaml"
 ARGOCD_UI_YAML = REPO_ROOT / "infra" / "argo" / "argocd-ui.yaml"
+ARGO_WORKFLOWS_UI_YAML = REPO_ROOT / "infra" / "argo" / "argo-workflows-ui.yaml"
+ARGO_WORKFLOWS_KUSTOMIZATION = (
+    REPO_ROOT / "infra" / "argo" / "workflows-install" / "kustomization.yaml"
+)
 ROOT_APP_YAML = REPO_ROOT / "infra" / "argo" / "root-app.yaml"
 APPS_DIR = REPO_ROOT / "infra" / "argo" / "apps"
 PROJECT_YAML = APPS_DIR / "project.yaml"
@@ -50,8 +54,9 @@ def test_cluster_yaml_exposes_argocd_ui_port() -> None:
     cluster = yaml.safe_load(CLUSTER_YAML.read_text(encoding="utf-8"))
     ports = cluster["ports"]
     assert {"port": "127.0.0.1:18443:8443", "nodeFilters": ["loadbalancer"]} in ports
+    assert {"port": "127.0.0.1:12746:2746", "nodeFilters": ["loadbalancer"]} in ports
     port_numbers = [entry["port"].split(":")[1] for entry in ports]
-    assert port_numbers == ["18080", "18081", "13000", "19090", "18443"]
+    assert port_numbers == ["18080", "18081", "13000", "19090", "18443", "12746"]
 
 
 def test_airflow_migrate_job_is_argocd_sync_hook_with_delete_policy() -> None:
@@ -86,6 +91,45 @@ def test_argocd_ui_manifest_exposes_insecure_server_on_8443() -> None:
     assert svc["spec"]["ports"] == [
         {"name": "http", "port": 8443, "targetPort": 8080, "protocol": "TCP"}
     ]
+
+
+def test_argo_workflows_ui_manifest_exposes_loadbalancer_on_2746() -> None:
+    docs = _load_docs(ARGO_WORKFLOWS_UI_YAML)
+    assert len(docs) == 1
+    svc = _find(docs, kind="Service", name="argo-workflows-ui")
+    assert svc["metadata"]["namespace"] == "argo"
+    assert svc["metadata"]["labels"] == {
+        "app.kubernetes.io/part-of": "argo-workflows",
+        "app.kubernetes.io/owner": "cnpj-intel",
+    }
+    assert svc["spec"]["type"] == "LoadBalancer"
+    assert svc["spec"]["selector"] == {"app": "argo-server"}
+    assert svc["spec"]["ports"] == [
+        {"name": "http", "port": 2746, "targetPort": 2746, "protocol": "TCP"}
+    ]
+
+
+def test_argo_workflows_kustomization_patches_argo_server_http_without_login() -> None:
+    kustomization = yaml.safe_load(ARGO_WORKFLOWS_KUSTOMIZATION.read_text(encoding="utf-8"))
+    patches = kustomization["patches"]
+    assert len(patches) == 1
+    patch_entry = patches[0]
+    assert patch_entry["target"] == {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment",
+        "name": "argo-server",
+    }
+    patched_deploy = yaml.safe_load(patch_entry["patch"])
+    containers = patched_deploy["spec"]["template"]["spec"]["containers"]
+    server_container = next(c for c in containers if c["name"] == "argo-server")
+    assert server_container["args"] == [
+        "server",
+        "--namespaced",
+        "--auth-mode=server",
+        "--secure=false",
+    ]
+    assert server_container["readinessProbe"]["httpGet"]["scheme"] == "HTTP"
 
 
 def test_root_app_of_apps_points_to_apps_directory() -> None:

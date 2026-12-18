@@ -892,9 +892,14 @@ def test_tailnet_urls_labels_known_ports() -> None:
 
 def test_argo_cd_ui_url_port_and_tailnet_mapping() -> None:
     assert ("Argo CD UI", "http://127.0.0.1:18443") in LOCAL_URLS
+    assert ("Argo Workflows UI", "http://127.0.0.1:12746") in LOCAL_URLS
     assert 18443 in DEFAULT_PORTS
-    assert ports_for_modules(["argo"]) == [18443]
-    assert tailnet_urls([18443], "host.ts.net") == [("Argo CD UI", "https://host.ts.net:18443")]
+    assert 12746 in DEFAULT_PORTS
+    assert ports_for_modules(["argo"]) == [18443, 12746]
+    assert tailnet_urls([18443, 12746], "host.ts.net") == [
+        ("Argo CD UI", "https://host.ts.net:18443"),
+        ("Argo Workflows UI", "https://host.ts.net:12746"),
+    ]
 
 
 def test_build_and_push_image_pushes_latest_tag(
@@ -996,6 +1001,7 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
         args[args.index("-f") + 1] for args in kubectl_args if "apply" in args and "-f" in args
     ]
     assert any(Path(item).name == "argocd-ui.yaml" for item in applied_files)
+    assert any(Path(item).name == "argo-workflows-ui.yaml" for item in applied_files)
     assert any(Path(item).name == "root-app.yaml" for item in applied_files)
     assert [
         "-n",
@@ -1013,12 +1019,25 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
     )
     assert "--server-side" in ui_args
     assert "--force-conflicts" in ui_args
+    wf_ui_args = next(
+        args
+        for args in kubectl_args
+        if args[:1] == ["apply"]
+        and "-f" in args
+        and Path(args[args.index("-f") + 1]).name == "argo-workflows-ui.yaml"
+    )
+    assert "--server-side" in wf_ui_args
+    assert "--force-conflicts" in wf_ui_args
     assert rollouts == [
         ("argocd", "deployment/argocd-server"),
         ("argocd", "statefulset/argocd-application-controller"),
         ("argocd", "deployment/argocd-server"),
+        ("argo", "deployment/argo-server"),
     ]
     ui_idx = events.index("apply argocd-ui.yaml")
+    wf_ui_idx = events.index("apply argo-workflows-ui.yaml")
+    wf_wait_idx = events.index("wait argo deployments available")
+    wf_rollout_idx = events.index("rollout argo/deployment/argo-server")
     restart_idx = events.index("restart argocd-server")
     root_idx = events.index("apply root-app.yaml")
     server_rollouts = [
@@ -1029,6 +1048,7 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
     assert len(server_rollouts) == 2
     assert server_rollouts[0] < ui_idx < restart_idx < server_rollouts[1] < root_idx
     assert events.index("rollout argocd/statefulset/argocd-application-controller") < ui_idx
+    assert wf_ui_idx < wf_wait_idx < wf_rollout_idx < root_idx
 
 
 def test_deploy_argo_generates_secrets_when_omitted(
@@ -1085,6 +1105,10 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
                 return _FakeResponse({}, status_code=200)
             if url == "http://127.0.0.1:18443/api/version":
                 return _FakeResponse({"Version": "3.6.4"})
+            if url == "http://127.0.0.1:12746/":
+                return _FakeResponse({}, status_code=200)
+            if url == "http://127.0.0.1:12746/api/v1/version":
+                return _FakeResponse({"version": "v4.1.7"})
             raise AssertionError(f"unexpected URL: {url}")
 
         def post(self, url: str, json: object = None) -> _FakeResponse:
@@ -1133,6 +1157,8 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
     assert urls == [
         "http://127.0.0.1:18443/healthz?full=true",
         "http://127.0.0.1:18443/api/version",
+        "http://127.0.0.1:12746/",
+        "http://127.0.0.1:12746/api/v1/version",
     ]
     assert posts == [
         (
@@ -1148,6 +1174,7 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
     assert not any("port-forward" in call for call in kubectl_calls)
     assert "3.6.4" in summary
     assert "6 Apps present" in summary
+    assert "Argo Workflows v4.1.7 UI OK" in summary
     assert "argo-smoke-1 Succeeded" in summary
 
     monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl(missing_app="cnpj-grafana"))
@@ -1173,6 +1200,48 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
         smoke_argo(paths)
     monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl(raw_stdout="@@not-base64@@"))
     with pytest.raises(LabError, match="not valid base64"):
+        smoke_argo(paths)
+
+
+def test_smoke_argo_fails_when_workflows_ui_unhealthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    encoded_secret = base64.b64encode(b"s3cr3t-argo").decode("ascii")
+    clock = {"now": 0.0}
+
+    def fake_monotonic() -> float:
+        clock["now"] += 25.0
+        return clock["now"]
+
+    class UnhealthyWorkflowsClient:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> UnhealthyWorkflowsClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def get(self, url: str) -> _FakeResponse:
+            if url == "http://127.0.0.1:18443/healthz?full=true":
+                return _FakeResponse({}, status_code=200)
+            if url == "http://127.0.0.1:18443/api/version":
+                return _FakeResponse({"Version": "3.6.4"})
+            if url == "http://127.0.0.1:12746/":
+                return _FakeResponse({}, status_code=503)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        def post(self, _url: str, json: object = None) -> _FakeResponse:
+            return _FakeResponse({"token": "tok-abc"}, status_code=200)
+
+    monkeypatch.setattr(lab_smoke.httpx, "Client", UnhealthyWorkflowsClient)
+    monkeypatch.setattr(lab_smoke.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(lab_smoke.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(lab_smoke, "_kubectl", lambda *_a, **_kw: _proc(0, stdout=encoded_secret))
+
+    with pytest.raises(LabError, match=r"http://127\.0\.0\.1:12746"):
         smoke_argo(paths)
 
 
@@ -1204,6 +1273,7 @@ def test_status_show_passwords_decodes_argocd_admin_secret(
         "s3cr3t-argo" in plain
     )
     assert "- Argo CD UI: http://127.0.0.1:18443" in plain
+    assert "- Argo Workflows UI: http://127.0.0.1:12746" in plain
 
     hidden = runner.invoke(lab_cli.app, ["status"], env=env)
     assert hidden.exit_code == 0, hidden.output

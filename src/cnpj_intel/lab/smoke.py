@@ -739,8 +739,9 @@ EXPECTED_ARGOCD_APPS: frozenset[str] = frozenset(
 
 
 def smoke_argo(paths: LabPaths) -> str:
-    """Verify Argo CD HTTP health/version on 18443, the 6 Apps, and run Argo Workflow smoke."""
+    """Verify Argo CD (18443), Argo Workflows UI (12746), 6 Apps, and Workflow smoke."""
     api_version = "unknown"
+    wf_version = "unknown"
     with httpx.Client(timeout=4.0) as client:
         deadline = time.monotonic() + 60
         healthy = False
@@ -796,6 +797,26 @@ def smoke_argo(paths: LabPaths) -> str:
         token = login_data.get("token") if isinstance(login_data, dict) else None
         if not isinstance(token, str) or not token:
             raise LabError("Argo CD login response did not include a session token")
+
+        wf_deadline = time.monotonic() + 60
+        wf_healthy = False
+        while time.monotonic() < wf_deadline:
+            try:
+                wf_resp = client.get("http://127.0.0.1:12746/")
+                if wf_resp.status_code == 200:
+                    wf_healthy = True
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(1)
+        if not wf_healthy:
+            raise LabError(
+                "Argo Workflows UI did not become healthy on http://127.0.0.1:12746 within 60s"
+            )
+        wf_ver_resp = client.get("http://127.0.0.1:12746/api/v1/version")
+        wf_ver_resp.raise_for_status()
+        wf_ver_data = wf_ver_resp.json()
+        wf_version = str(wf_ver_data.get("version") or wf_ver_data.get("Version") or "unknown")
 
     apps_payload = json.loads(
         _kubectl(
@@ -865,7 +886,7 @@ def smoke_argo(paths: LabPaths) -> str:
 
     return (
         f"argo: Argo CD {api_version} healthy, {len(EXPECTED_ARGOCD_APPS)} Apps present; "
-        f"Workflow {wf_name} Succeeded (proof ok)"
+        f"Argo Workflows {wf_version} UI OK; Workflow {wf_name} Succeeded (proof ok)"
     )
 
 

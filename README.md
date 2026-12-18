@@ -64,7 +64,7 @@ O `Makefile` é fino, só embrulha as CLIs: `setup`, `lint`, `fmt`, `typecheck`,
 
 - **KEDA `2.17.2`** escalando workers a partir da fila no PostgreSQL.
 - **Prometheus `v2.55.1`** + **Grafana `11.6.0`** (chart `8.11.3`), scrapeando `airflow-statsd`, `kube-state-metrics` (`kube-state-metrics.monitoring.svc:8080`), `postgres-exporter` (`postgres-exporter.monitoring.svc:9187`, `v0.17.1`) e o kubelet via proxy do API server (`kubernetes-kubelet-resource`), com alertas de CNPJ, de import de DAG, de `OOMKilled`, de exporter do Postgres (`PostgresExporterDown`) e de conexões (`PostgresConnectionsHigh`). Cinco dashboards: CNPJ Mart (`/d/cnpj-demo`), CNPJ — Mercado de Empresas (`/d/cnpj-mart`), **Airflow — Saúde & Execução** (`/d/airflow-health`), **Kubernetes — Saúde do Cluster** (`/d/kubernetes-health`) e **PostgreSQL — Saúde & Warehouse** (`/d/postgres-health`).
-- **Argo CD `v3.6.4`** + **Argo Workflows `v4.1.7`**: App-of-Apps GitOps (`cnpj-platform` -> `cnpj-warehouse`, `cnpj-airflow`, `cnpj-monitoring`, `cnpj-grafana`, `cnpj-argo-demo`). Secrets e `infra/fundamentals` ficam fora do GitOps (aplicados por `cnpj-lab`). UI em <http://127.0.0.1:18443> (`admin`; senha via `uv run cnpj-lab status --show-passwords`).
+- **Argo CD `v3.6.4`** + **Argo Workflows `v4.1.7`**: App-of-Apps GitOps (`cnpj-platform` -> `cnpj-warehouse`, `cnpj-airflow`, `cnpj-monitoring`, `cnpj-grafana`, `cnpj-argo-demo`). Secrets e `infra/fundamentals` ficam fora do GitOps (aplicados por `cnpj-lab`). Argo CD UI em <http://127.0.0.1:18443> (`admin`; senha via `uv run cnpj-lab status --show-passwords`) e Argo Workflows UI em <http://127.0.0.1:12746> (sem login — `--auth-mode=server --secure=false`, HTTP local).
 
 ## DAGs
 
@@ -105,6 +105,7 @@ kubectl -n airflow set env deploy/airflow-dag-processor CNPJ_SIMULAR_IMPORT_ERRO
 | Grafana | <http://127.0.0.1:13000/d/cnpj-demo> (também `/d/cnpj-mart`, `/d/airflow-health`, `/d/kubernetes-health` e `/d/postgres-health`) |
 | Prometheus | <http://127.0.0.1:19090> |
 | Argo CD UI | <http://127.0.0.1:18443> (usuário `admin`) |
+| Argo Workflows UI | <http://127.0.0.1:12746> (sem login — `--auth-mode=server --secure=false`, HTTP local) |
 | Registry OCI local | `127.0.0.1:5111` |
 
 As senhas geradas ficam em `.local/secrets/` com permissão `0600`. O `cnpj-lab status` mostra os caminhos e, com `--show-passwords`, os valores (incluindo a senha inicial do Argo CD em `argocd/argocd-initial-admin-secret`).
