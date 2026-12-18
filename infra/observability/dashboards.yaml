@@ -1148,3 +1148,1689 @@ data:
         }
       ]
     }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cnpj-mart-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: cnpj-intel
+    app.kubernetes.io/owner: cnpj-intel
+data:
+  cnpj-mart.json: |
+    {
+      "uid": "cnpj-mart",
+      "title": "CNPJ — Mercado de Empresas",
+      "description": "Onde está a atividade empresarial brasileira e quão confiável é o número (fonte: marts dbt do CNPJ).",
+      "tags": [
+        "cnpj-intel",
+        "mart",
+        "negocio"
+      ],
+      "schemaVersion": 39,
+      "version": 1,
+      "editable": false,
+      "graphTooltip": 1,
+      "timezone": "browser",
+      "refresh": "",
+      "time": {
+        "from": "now-6h",
+        "to": "now"
+      },
+      "timepicker": {
+        "hidden": true,
+        "refresh_intervals": []
+      },
+      "links": [
+        {
+          "title": "CNPJ Mart (Prometheus)",
+          "type": "link",
+          "url": "/d/cnpj-demo",
+          "icon": "dashboard"
+        },
+        {
+          "title": "Airflow — Saúde",
+          "type": "link",
+          "url": "/d/airflow-health",
+          "icon": "dashboard"
+        },
+        {
+          "title": "Kubernetes — Saúde",
+          "type": "link",
+          "url": "/d/kubernetes-health",
+          "icon": "dashboard"
+        },
+        {
+          "title": "Definições das métricas (GUIA.md)",
+          "type": "link",
+          "url": "https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes/blob/main/docs/dashboards/cnpj-mart.md",
+          "icon": "doc",
+          "targetBlank": true
+        }
+      ],
+      "annotations": {
+        "list": []
+      },
+      "templating": {
+        "list": [
+          {
+            "name": "compet",
+            "label": "Competência",
+            "type": "query",
+            "datasource": {
+              "type": "postgres",
+              "uid": "cnpj-warehouse"
+            },
+            "query": "SELECT DISTINCT compet_month FROM marts.dim_uf_resumo ORDER BY 1 DESC",
+            "refresh": 1,
+            "multi": true,
+            "includeAll": true,
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "options": [],
+            "hide": 0,
+            "sort": 0
+          },
+          {
+            "name": "uf",
+            "label": "UF",
+            "type": "query",
+            "datasource": {
+              "type": "postgres",
+              "uid": "cnpj-warehouse"
+            },
+            "query": "SELECT DISTINCT uf_grupo FROM marts.dim_uf_resumo ORDER BY 1",
+            "refresh": 1,
+            "multi": true,
+            "includeAll": true,
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "options": [],
+            "hide": 0,
+            "sort": 1
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Estabelecimentos",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 0,
+            "y": 0
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Soma das linhas do mart para as competências e UFs filtradas. Aditivo (contagem).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT sum(estabelecimentos) AS \"estabelecimentos\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Ativos",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 6,
+            "y": 0
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Estabelecimentos com situação cadastral 02 (ativa) na competência. Aditivo.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT sum(ativos) AS \"ativos\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Taxa de atividade",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 12,
+            "y": 0
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "decimals": 2,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Ativos ÷ estabelecimentos, recalculada a partir dos numeradores do filtro (nunca média de taxas).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT round((100.0 * sum(ativos) / nullif(sum(estabelecimentos), 0))::numeric, 2) AS \"taxa\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Empresas (CNPJ básico)",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 18,
+            "y": 0
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Uma linha por CNPJ básico e competência. IGNORA o filtro de UF: uma empresa pode ter estabelecimentos em várias UFs, então somar por UF duplicaria a contagem.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT empresas_distintas AS \"empresas\"\nFROM marts.dim_resumo_geral\nWHERE compet_month IN (${compet:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 100,
+          "type": "row",
+          "title": "Onde está a atividade",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "panels": []
+        },
+        {
+          "id": 5,
+          "type": "bargauge",
+          "title": "Ativos por UF (top 12)",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 11,
+            "x": 0,
+            "y": 6
+          },
+          "editable": false,
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "auto",
+            "sizing": "auto",
+            "minVizHeight": 16,
+            "minVizWidth": 8,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "color": {
+                "mode": "continuous-GrYlRd"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Ranking por ativos; barras partem de zero. 'Exterior' entra como UF de destino do estabelecimento.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT uf_grupo AS \"UF\", sum(ativos) AS \"ativos\"\nFROM marts.dim_uf_resumo\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\nGROUP BY 1\nORDER BY 2 DESC\nLIMIT 12"
+            }
+          ],
+          "pluginVersion": "11.6.0",
+          "stackMode": null
+        },
+        {
+          "id": 6,
+          "type": "table",
+          "title": "Taxa de atividade por UF vs média do filtro",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 13,
+            "x": 11,
+            "y": 6
+          },
+          "editable": false,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false,
+              "reducer": [
+                "sum"
+              ],
+              "countRows": false,
+              "fields": ""
+            },
+            "sortBy": []
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false,
+                "filterable": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Estabelecimentos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Ativos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Empresas"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Taxa %"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "vs média (p.p.)"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-background",
+                      "mode": "gradient"
+                    }
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "continuous-RdYlGr"
+                    }
+                  },
+                  {
+                    "id": "custom.thresholdsStyle",
+                    "value": {
+                      "mode": "off"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Empresas é contagem distinta por UF (não some entre UFs). A coluna vs média é a diferença em pontos percentuais para a média do filtro atual.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH base AS (\n    SELECT uf_grupo,\n           sum(estabelecimentos) AS estab,\n           sum(ativos) AS ativos,\n           sum(empresas_distintas) AS empresas\n    FROM marts.dim_uf_resumo\n    WHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\n    GROUP BY 1\n), media AS (\n    SELECT 100.0 * sum(ativos) / nullif(sum(estab), 0) AS taxa FROM base\n)\nSELECT b.uf_grupo AS \"UF\",\n       b.estab AS \"Estabelecimentos\",\n       b.ativos AS \"Ativos\",\n       round((100.0 * b.ativos / nullif(b.estab, 0))::numeric, 2) AS \"Taxa %\",\n       round((100.0 * b.ativos / nullif(b.estab, 0) - m.taxa)::numeric, 2) AS \"vs média (p.p.)\",\n       b.empresas AS \"Empresas\"\nFROM base b CROSS JOIN media m\nORDER BY b.ativos DESC"
+            }
+          ],
+          "pluginVersion": "11.6.0"
+        },
+        {
+          "id": 101,
+          "type": "row",
+          "title": "Setores e porte",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 16
+          },
+          "panels": []
+        },
+        {
+          "id": 7,
+          "type": "bargauge",
+          "title": "Top 12 atividades (CNAE subclasse) por ativos",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 11,
+            "w": 11,
+            "x": 0,
+            "y": 17
+          },
+          "editable": false,
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "auto",
+            "sizing": "auto",
+            "minVizHeight": 16,
+            "minVizWidth": 8,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "color": {
+                "mode": "continuous-GrYlRd"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "CNAE 2.3 subclasse (7 dígitos) como classificação, descrição truncada em 44 caracteres para caber no eixo.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT left(d.descricao, 44) || ' (' || d.cod || ')' AS \"atividade\", d.ativos\nFROM (\n    SELECT cnae_fiscal_principal AS cod,\n           max(cnae_descricao) AS descricao,\n           sum(ativos) AS ativos\n    FROM marts.fct_mercado_cnpj\n    WHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\n    GROUP BY 1\n) d\nORDER BY d.ativos DESC\nLIMIT 12"
+            }
+          ],
+          "pluginVersion": "11.6.0",
+          "stackMode": null
+        },
+        {
+          "id": 8,
+          "type": "table",
+          "title": "Porte: taxa de atividade e peso na base",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 11,
+            "w": 13,
+            "x": 11,
+            "y": 17
+          },
+          "editable": false,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false,
+              "reducer": [
+                "sum"
+              ],
+              "countRows": false,
+              "fields": ""
+            },
+            "sortBy": []
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false,
+                "filterable": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Estabelecimentos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Ativos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Taxa %"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "% da base"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Rótulos conforme dicionário da RFB (01 ME, 03 EPP, 05 Demais). Código ausente aparece como 'não informado', nunca como zero.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT CASE porte_empresa_codigo\n           WHEN '01' THEN '01 — Microempresa'\n           WHEN '03' THEN '03 — EPP'\n           WHEN '05' THEN '05 — Demais'\n           ELSE coalesce(porte_empresa_codigo, 'não informado')\n       END AS \"Porte\",\n       sum(estabelecimentos) AS \"Estabelecimentos\",\n       sum(ativos) AS \"Ativos\",\n       round((100.0 * sum(ativos) / nullif(sum(estabelecimentos), 0))::numeric, 2) AS \"Taxa %\",\n       round((100.0 * sum(estabelecimentos) / sum(sum(estabelecimentos)) OVER ())::numeric, 2) AS \"% da base\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\nGROUP BY 1\nORDER BY 2 DESC"
+            }
+          ],
+          "pluginVersion": "11.6.0"
+        },
+        {
+          "id": 102,
+          "type": "row",
+          "title": "Perfil e estrutura",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 28
+          },
+          "panels": []
+        },
+        {
+          "id": 9,
+          "type": "bargauge",
+          "title": "Idade do estabelecimento × atividade",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 0,
+            "y": 29
+          },
+          "editable": false,
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "auto",
+            "sizing": "auto",
+            "minVizHeight": 16,
+            "minVizWidth": 8,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "color": {
+                "mode": "continuous-GrYlRd"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Não ativos"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "text"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Faixa de idade pela data de início de atividade. Empilhado: a distância entre Ativos e Não ativos é a taxa de atividade da faixa.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT faixa_idade AS \"faixa\",\n       sum(ativos) AS \"Ativos\",\n       sum(estabelecimentos) - sum(ativos) AS \"Não ativos\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\nGROUP BY 1\nORDER BY CASE faixa_idade\n             WHEN '<1 ano' THEN 1\n             WHEN '1-4 anos' THEN 2\n             WHEN '5-9 anos' THEN 3\n             WHEN '10+ anos' THEN 4\n             ELSE 5\n         END"
+            }
+          ],
+          "pluginVersion": "11.6.0",
+          "stackMode": "normal",
+          "stacking": "normal"
+        },
+        {
+          "id": 10,
+          "type": "bargauge",
+          "title": "Matriz vs filial (ativos)",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 12,
+            "y": 29
+          },
+          "editable": false,
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "auto",
+            "sizing": "auto",
+            "minVizHeight": 16,
+            "minVizWidth": 8,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "color": {
+                "mode": "continuous-GrYlRd"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Identificador 1 = matriz, 2 = filial. Mostra o tamanho da rede de filiais ativas.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT CASE identificador_matriz_filial\n           WHEN '1' THEN 'Matriz'\n           WHEN '2' THEN 'Filial'\n           ELSE coalesce(identificador_matriz_filial, 'não informado')\n       END AS \"tipo\",\n       sum(ativos) AS \"Ativos\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\nGROUP BY 1\nORDER BY 2 DESC"
+            }
+          ],
+          "pluginVersion": "11.6.0",
+          "stackMode": null
+        },
+        {
+          "id": 103,
+          "type": "row",
+          "title": "Confiança no número",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 39
+          },
+          "panels": []
+        },
+        {
+          "id": 11,
+          "type": "stat",
+          "title": "Última carga da Receita",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 0,
+            "y": 40
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dateTimeAsIso",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Maior loaded_at em raw.ingestion_runs para as competências filtradas.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT max(loaded_at) AS \"última\"\nFROM raw.ingestion_runs\nWHERE compet_month IN (${compet:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "type": "stat",
+          "title": "Arquivos ingeridos",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 6,
+            "x": 6,
+            "y": 40
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Esperado: 23 arquivos por competência completa (Cnaes, Municipios, Naturezas, Empresas0..9, Estabelecimentos0..9).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT count(*) AS \"arquivos\"\nFROM raw.ingestion_runs\nWHERE compet_month IN (${compet:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "type": "stat",
+          "title": "Qualidade de vínculo",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 12,
+            "x": 12,
+            "y": 40
+          },
+          "editable": false,
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "left",
+            "textMode": "value_and_name",
+            "wideLayout": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Conflitos de empresa"
+                },
+                "properties": [
+                  {
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "green",
+                          "value": null
+                        },
+                        {
+                          "color": "orange",
+                          "value": 1
+                        },
+                        {
+                          "color": "red",
+                          "value": 1000
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "thresholds"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Conflitos de empresa = mesmo CNPJ básico com atributos divergentes entre arquivos. Sem empresa = estabelecimento cujo CNPJ básico não aparece em Empresas.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT sum(conflitos_empresa) AS \"Conflitos de empresa\",\n       sum(sem_empresa) AS \"Sem empresa\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})"
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "type": "table",
+          "title": "Cargas mais recentes",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 45
+          },
+          "editable": false,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false,
+              "reducer": [
+                "sum"
+              ],
+              "countRows": false,
+              "fields": ""
+            },
+            "sortBy": []
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false,
+                "filterable": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Linhas"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Segundos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Carregado em"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "dateTimeAsIso"
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Competência"
+                },
+                "properties": [
+                  {
+                    "id": "custom.align",
+                    "value": "left"
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Trilha de auditoria da ingestão: cada arquivo real, quantas linhas e quanto tempo levou.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT source_file AS \"Arquivo\",\n       compet_month AS \"Competência\",\n       row_count AS \"Linhas\",\n       round(duration_seconds::numeric, 0) AS \"Segundos\",\n       loaded_at AS \"Carregado em\"\nFROM raw.ingestion_runs\nWHERE compet_month IN (${compet:sqlstring})\nORDER BY loaded_at DESC\nLIMIT 10"
+            }
+          ],
+          "pluginVersion": "11.6.0"
+        },
+        {
+          "id": 104,
+          "type": "row",
+          "title": "Evolução por competência",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 53
+          },
+          "panels": []
+        },
+        {
+          "id": 15,
+          "type": "timeseries",
+          "title": "Ativos por competência",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 14,
+            "x": 0,
+            "y": 54
+          },
+          "editable": false,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "showPoints": "always",
+                "pointSize": 6,
+                "spanNulls": false,
+                "axisPlacement": "auto",
+                "axisLabel": "estabelecimentos ativos",
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Com uma única competência carregada o painel mostra um ponto; com duas ou mais aparece a variação real.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT to_date(compet_month || '-01', 'YYYY-MM-DD') AS \"time\",\n       sum(ativos) AS \"Ativos\"\nFROM marts.fct_mercado_cnpj\nWHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\nGROUP BY 1\nORDER BY 1"
+            }
+          ],
+          "pluginVersion": "11.6.0"
+        },
+        {
+          "id": 16,
+          "type": "table",
+          "title": "Variação entre competências",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 10,
+            "x": 14,
+            "y": 54
+          },
+          "editable": false,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false,
+              "reducer": [
+                "sum"
+              ],
+              "countRows": false,
+              "fields": ""
+            },
+            "sortBy": []
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false,
+                "filterable": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Estabelecimentos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Ativos"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Δ ativos %"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text",
+                      "mode": "gradient"
+                    }
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "continuous-RdYlGr"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Δ é sempre contra a competência imediatamente anterior na mesma seleção; a primeira linha fica vazia (sem base de comparação).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "postgres",
+                "uid": "cnpj-warehouse"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (\n    SELECT compet_month AS compet,\n           sum(estabelecimentos) AS estab,\n           sum(ativos) AS ativos\n    FROM marts.fct_mercado_cnpj\n    WHERE compet_month IN (${compet:sqlstring}) AND uf_grupo IN (${uf:sqlstring})\n    GROUP BY 1\n), d AS (\n    SELECT compet, estab, ativos, lag(ativos) OVER (ORDER BY compet) AS ativos_ant FROM m\n)\nSELECT compet AS \"Competência\",\n       estab AS \"Estabelecimentos\",\n       ativos AS \"Ativos\",\n       CASE WHEN ativos_ant IS NULL THEN NULL\n            ELSE round((100.0 * (ativos - ativos_ant) / nullif(ativos_ant, 0))::numeric, 2)\n       END AS \"Δ ativos %\"\nFROM d\nORDER BY compet DESC"
+            }
+          ],
+          "pluginVersion": "11.6.0"
+        },
+        {
+          "id": 17,
+          "type": "text",
+          "title": "Como ler este painel",
+          "datasource": {
+            "type": "postgres",
+            "uid": "cnpj-warehouse"
+          },
+          "gridPos": {
+            "h": 6,
+            "w": 24,
+            "x": 0,
+            "y": 63
+          },
+          "editable": false,
+          "options": {
+            "mode": "markdown",
+            "code": {
+              "language": "plaintext",
+              "showLineNumbers": false,
+              "showMiniMap": false
+            },
+            "content": "**Fonte:** `marts.fct_mercado_cnpj` / `marts.dim_uf_resumo` (snapshot por competência de `intermediate.int_estabelecimentos_enriquecidos`) e `raw.ingestion_runs` para frescor.  \n**Filtros:** `compet` (multi, padrão **All** = todas as competências carregadas) e `uf` (multi, padrão **All** = todas as 27 UFs mais *Exterior*; nenhum valor desconhecido existe hoje).  \n**Aditividade:** `estabelecimentos` e `ativos` somam livremente. `empresas_distintas` **não** soma entre UFs ou CNAEs (uma empresa pode ter vários estabelecimentos) — por isso o total vem de `marts.dim_resumo_geral` (uma linha por competência) e o painel por UF mostra o valor por linha, nunca o total. Taxas são sempre recalculadas de numerador/denominador, nunca médias de taxas.  \n**Frescor:** o painel *Última carga da Receita* mostra o `loaded_at` máximo; o mart só muda quando a DAG `cnpj_pipeline` roda em `mode=receita`.  \n**Ausente ≠ zero:** código de porte ausente aparece como *não informado* e a primeira competência não tem Δ."
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "transparent": false
+        }
+      ]
+    }

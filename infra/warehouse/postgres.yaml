@@ -15,7 +15,8 @@ data:
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
       -v airflow_pw="$AIRFLOW_DB_PASSWORD" \
       -v warehouse_pw="$WAREHOUSE_DB_PASSWORD" \
-      -v keda_pw="$KEDA_DB_PASSWORD" <<'SQL'
+      -v keda_pw="$KEDA_DB_PASSWORD" \
+      -v grafana_pw="$GRAFANA_DB_PASSWORD" <<'SQL'
     SELECT format('CREATE ROLE airflow LOGIN PASSWORD %L', :'airflow_pw')
     WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'airflow')
     \gexec
@@ -33,6 +34,15 @@ data:
     \gexec
     SELECT format('ALTER ROLE keda WITH LOGIN PASSWORD %L', :'keda_pw')
     \gexec
+
+    -- Papel só-leitura do Grafana: SELECT em marts + auditoria de ingestão.
+    SELECT format('CREATE ROLE grafana_ro LOGIN PASSWORD %L', :'grafana_pw')
+    WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grafana_ro')
+    \gexec
+    SELECT format('ALTER ROLE grafana_ro WITH LOGIN PASSWORD %L', :'grafana_pw')
+    \gexec
+    ALTER ROLE grafana_ro SET default_transaction_read_only = on;
+    ALTER ROLE grafana_ro SET statement_timeout = '30s';
 
     SELECT 'CREATE DATABASE airflow OWNER airflow'
     WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'airflow')
@@ -60,6 +70,14 @@ data:
     CREATE SCHEMA IF NOT EXISTS intermediate AUTHORIZATION warehouse;
     CREATE SCHEMA IF NOT EXISTS marts AUTHORIZATION warehouse;
     CREATE SCHEMA IF NOT EXISTS dbt_test__audit AUTHORIZATION warehouse;
+    SQL
+
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "warehouse" <<'SQL'
+    GRANT CONNECT ON DATABASE warehouse TO grafana_ro;
+    GRANT USAGE ON SCHEMA raw, marts TO grafana_ro;
+    GRANT SELECT ON ALL TABLES IN SCHEMA marts TO grafana_ro;
+    GRANT SELECT ON raw.ingestion_runs TO grafana_ro;
+    ALTER DEFAULT PRIVILEGES FOR ROLE warehouse IN SCHEMA marts GRANT SELECT ON TABLES TO grafana_ro;
     SQL
 
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "keda_queue" <<'SQL'
@@ -163,6 +181,11 @@ spec:
                 secretKeyRef:
                   name: postgres-bootstrap
                   key: keda-password
+            - name: GRAFANA_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-bootstrap
+                  key: grafana-password
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

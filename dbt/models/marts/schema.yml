@@ -39,3 +39,23 @@ models:
         data_tests:
           - not_null
           - unique
+
+  - name: dim_resumo_geral
+    description: >
+      Uma linha por competência com os totais nacionais. `empresas_distintas` vem de
+      `int_empresas_consenso` (contagem distinta verdadeira) e NÃO pode ser obtida somando
+      `dim_uf_resumo.empresas_distintas`, porque a mesma empresa aparece em várias UFs.
+    columns:
+      - name: compet_month
+        data_tests:
+          - not_null
+          - unique
+      - name: estabelecimentos
+        data_tests:
+          - not_null
+      - name: ativos
+        data_tests:
+          - not_null
+      - name: empresas_distintas
+        data_tests:
+          - not_null

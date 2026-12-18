@@ -577,7 +577,7 @@ def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = LabPaths.from_root(tmp_path)
-    secrets = {"grafana-admin-password": "pw"}
+    secrets = {"grafana-admin-password": "pw", "grafana-db-password": "pw-ro"}
     kubectl_args: list[list[str]] = []
     rollouts: list[tuple[str, str]] = []
     run_cmds: list[list[str]] = []
@@ -617,7 +617,8 @@ def test_deploy_observability_applies_all_manifests_and_restarts_prometheus(
         ("monitoring", "deployment/kube-state-metrics"),
         ("monitoring", "deployment/grafana"),
     ]
-    assert secrets_applied == ["grafana-admin-auth"]
+    # O datasource do Postgres vem por Secret (sem senha em ConfigMap/values).
+    assert secrets_applied == ["grafana-admin-auth", "grafana-postgres-datasource"]
     helm_upgrade = next(cmd for cmd in run_cmds if cmd[:3] == ["helm", "upgrade", "--install"])
     assert helm_upgrade[3] == "grafana"
     assert "grafana/grafana" in helm_upgrade
@@ -680,6 +681,14 @@ def _install_observability_fakes(
                 return _FakeResponse({}, status_code=200)
             if url.endswith("/api/datasources/uid/prometheus"):
                 return _FakeResponse({"type": "prometheus", "uid": "prometheus"})
+            if url.endswith("/api/datasources/uid/cnpj-warehouse"):
+                return _FakeResponse(
+                    {
+                        "type": "grafana-postgresql-datasource",
+                        "uid": "cnpj-warehouse",
+                        "user": "grafana_ro",
+                    }
+                )
             if url.endswith("/api/search"):
                 assert params == {"type": "dash-db"}
                 return _FakeResponse([{"uid": uid} for uid in dashboard_uids])
@@ -703,7 +712,7 @@ def test_smoke_observability_checks_three_metrics_three_dashboards_and_alert(
     paths = LabPaths.from_root(tmp_path)
     _write_grafana_password(paths)
     queries, client_paths = _install_observability_fakes(
-        monkeypatch, ["cnpj-demo", "airflow-health", "kubernetes-health"]
+        monkeypatch, ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health"]
     )
 
     summary = smoke_observability(paths)
@@ -716,7 +725,7 @@ def test_smoke_observability_checks_three_metrics_three_dashboards_and_alert(
     assert "/api/health" in " ".join(client_paths)
     assert any(path.endswith("/api/datasources/uid/prometheus") for path in client_paths)
     assert any(path.endswith("/api/search") for path in client_paths)
-    assert "cnpj-demo, airflow-health, kubernetes-health" in summary
+    assert "cnpj-demo, cnpj-mart, airflow-health, kubernetes-health" in summary
     assert "CnpjMartEstabelecimentosAtivos" in summary
     log_text = paths.alerts_log.read_text(encoding="utf-8")
     assert "CnpjMartEstabelecimentosAtivos" in log_text
@@ -742,7 +751,9 @@ def test_smoke_observability_fails_when_health_metric_stays_zero(
     paths = LabPaths.from_root(tmp_path)
     _write_grafana_password(paths)
     _install_observability_fakes(
-        monkeypatch, ["cnpj-demo", "airflow-health", "kubernetes-health"], node_ready_value="0"
+        monkeypatch,
+        ["cnpj-demo", "cnpj-mart", "airflow-health", "kubernetes-health"],
+        node_ready_value="0",
     )
     ticks = iter(range(0, 1000, 10))
     monkeypatch.setattr(lab_smoke.time, "monotonic", lambda: float(next(ticks, 10_000)))

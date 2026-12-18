@@ -71,6 +71,15 @@ extraConfigmapMounts:
     subPath: prometheus.yaml
     readOnly: true
 
+# Datasource do warehouse (Postgres) vem de Secret: a senha do papel grafana_ro
+# é gerada por `cnpj-lab up` e nunca fica versionada em ConfigMap.
+extraSecretMounts:
+  - name: postgres-datasource
+    secretName: grafana-postgres-datasource
+    mountPath: /etc/grafana/provisioning/datasources/postgres.yaml
+    subPath: postgres.yaml
+    readOnly: true
+
 dashboardProviders:
   lab.yaml:
     apiVersion: 1
@@ -80,6 +89,14 @@ dashboardProviders:
         folder: CNPJ Intel
         options:
           path: /var/lib/grafana/dashboards/lab
+  mart.yaml:
+    apiVersion: 1
+    providers:
+      - name: mart
+        type: file
+        folder: CNPJ Intel
+        options:
+          path: /var/lib/grafana/dashboards/mart
   airflow.yaml:
     apiVersion: 1
     providers:
@@ -99,5 +116,6 @@ dashboardProviders:
 
 dashboardsConfigMaps:
   lab: cnpj-demo-dashboard
+  mart: cnpj-mart-dashboard
   airflow: airflow-health-dashboard
   kubernetes: kubernetes-health-dashboard

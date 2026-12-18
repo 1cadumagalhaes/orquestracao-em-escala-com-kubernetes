@@ -15,6 +15,7 @@ KUBE_CONTEXT = "k3d-cnpj-intel"
 REGISTRY_HOST = "k3d-cnpj-registry.localhost"
 REGISTRY_PORT = 5111
 IMAGE_NAME = "cnpj-intel-airflow"
+GRAFANA_WAREHOUSE_UID = "cnpj-warehouse"
 
 AIRFLOW_CHART_VERSION = "1.22.0"
 KEDA_CHART_VERSION = "2.17.2"

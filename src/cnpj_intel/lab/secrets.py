@@ -12,7 +12,12 @@ from urllib.parse import quote
 
 import yaml
 
-from cnpj_intel.lab.config import LabError, assert_no_symlinks, run_cmd
+from cnpj_intel.lab.config import (
+    GRAFANA_WAREHOUSE_UID,
+    LabError,
+    assert_no_symlinks,
+    run_cmd,
+)
 
 SECRET_GENERATORS: dict[str, Callable[[], str]] = {
     "postgres-password": lambda: secrets.token_hex(24),
@@ -26,6 +31,7 @@ SECRET_GENERATORS: dict[str, Callable[[], str]] = {
     "airflow-web-secret": lambda: secrets.token_hex(24),
     "whodb-encryption-key": lambda: secrets.token_hex(32),
     "grafana-admin-password": lambda: secrets.token_hex(24),
+    "grafana-db-password": lambda: secrets.token_hex(24),
     "fundamentals-token": lambda: secrets.token_hex(24),
 }
 
@@ -143,12 +149,42 @@ def build_warehouse_secrets(values: Mapping[str, str]) -> dict[str, dict[str, st
             "airflow-password": values["airflow-db-password"],
             "warehouse-password": values["warehouse-db-password"],
             "keda-password": values["keda-db-password"],
+            "grafana-password": values["grafana-db-password"],
         },
         "whodb-profiles": {
             "postgres": whodb_profiles,
             "encryption-key": values["whodb-encryption-key"],
         },
     }
+
+
+def build_grafana_datasource_secret(values: Mapping[str, str]) -> dict[str, str]:
+    """Render the Grafana Postgres datasource pointing at the read-only `grafana_ro` role."""
+    datasource = {
+        "apiVersion": 1,
+        "datasources": [
+            {
+                "name": "CNPJ Warehouse",
+                "uid": GRAFANA_WAREHOUSE_UID,
+                "type": "postgres",
+                "access": "proxy",
+                "url": "postgres.data.svc.cluster.local:5432",
+                "user": "grafana_ro",
+                "isDefault": False,
+                "editable": False,
+                "jsonData": {
+                    "database": "warehouse",
+                    "sslmode": "disable",
+                    "postgresVersion": 1700,
+                    "maxOpenConns": 4,
+                    "maxIdleConns": 1,
+                    "connMaxLifetime": 14400,
+                },
+                "secureJsonData": {"password": values["grafana-db-password"]},
+            }
+        ],
+    }
+    return {"postgres.yaml": yaml.safe_dump(datasource, sort_keys=False)}
 
 
 def build_airflow_secrets(values: Mapping[str, str]) -> dict[str, dict[str, str]]:

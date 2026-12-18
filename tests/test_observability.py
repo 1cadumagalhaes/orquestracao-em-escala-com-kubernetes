@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from functools import cache
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -311,6 +313,7 @@ def test_grafana_values_and_ci_wiring() -> None:
         "lab": "cnpj-demo-dashboard",
         "airflow": "airflow-health-dashboard",
         "kubernetes": "kubernetes-health-dashboard",
+        "mart": "cnpj-mart-dashboard",
     }
 
     ci = yaml.safe_load(CI_YAML.read_text(encoding="utf-8"))
@@ -321,3 +324,221 @@ def test_grafana_values_and_ci_wiring() -> None:
     assert "infra/observability/prometheus.yaml" in validate_cmd
     assert "infra/observability/kube-state-metrics.yaml" in validate_cmd
     assert "infra/observability/dashboards.yaml" in validate_cmd
+
+
+# --- dashboard de negócio (marts via Postgres) ---------------------------------
+
+MART_DASHBOARD_UID = "cnpj-mart"
+WAREHOUSE_DATASOURCE_UID = "cnpj-warehouse"
+FORBIDDEN_PANEL_TYPES = {"piechart", "gauge"}
+DATASOURCE_AUTH_RESOURCE = "grafana-postgres-datasource"
+
+
+def _mart_dashboard() -> dict[str, Any]:
+    docs = _load_docs(DASHBOARDS_YAML)
+    cm = _find(docs, kind="ConfigMap", name="cnpj-mart-dashboard")
+    return _load_dashboard(cm, "cnpj-mart.json")
+
+
+def _data_panels(dash: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p for p in dash["panels"] if p.get("type") not in {"row", "text"}]
+
+
+def test_mart_dashboard_is_bound_to_the_warehouse_datasource() -> None:
+    dash = _mart_dashboard()
+
+    assert dash["uid"] == MART_DASHBOARD_UID
+    assert dash["editable"] is False
+    assert dash["timepicker"]["hidden"] is True
+    assert dash["refresh"] == ""
+
+    panels = _data_panels(dash)
+    assert len(panels) >= 14
+    for panel in panels:
+        assert panel["datasource"] == {"type": "postgres", "uid": WAREHOUSE_DATASOURCE_UID}
+        assert panel["type"] not in FORBIDDEN_PANEL_TYPES, panel["title"]
+        assert panel["title"].strip()
+        assert panel["targets"], f"panel {panel['title']} sem target"
+        for target in panel["targets"]:
+            assert target["datasource"]["uid"] == WAREHOUSE_DATASOURCE_UID
+            assert target["format"] == "table"
+            sql = target["rawSql"]
+            assert sql.strip().upper().startswith(("SELECT", "WITH"))
+
+
+def test_mart_dashboard_filters_every_aggregate_panel() -> None:
+    dash = _mart_dashboard()
+    filters = [v for v in dash["templating"]["list"]]
+    assert {v["name"] for v in filters} == {"compet", "uf"}
+    for var in filters:
+        assert var["type"] == "query"
+        assert var["multi"] is True
+        assert var["includeAll"] is True
+        assert var["datasource"]["uid"] == WAREHOUSE_DATASOURCE_UID
+
+    # Todo painel que agrega o mart usa os filtros; `All` vira lista explícita via sqlstring.
+    mart_panels = [p for p in _data_panels(dash) if "marts." in p["targets"][0]["rawSql"]]
+    assert len(mart_panels) >= 8
+    for panel in mart_panels:
+        sql = panel["targets"][0]["rawSql"]
+        assert "${compet:sqlstring}" in sql, panel["title"]
+    for panel in _data_panels(dash):
+        for target in panel["targets"]:
+            assert "$uf" not in target["rawSql"].replace("${uf:sqlstring}", ""), panel["title"]
+
+
+def test_mart_dashboard_does_not_sum_non_additive_distinct_counts() -> None:
+    dash = _mart_dashboard()
+    for panel in _data_panels(dash):
+        for target in panel["targets"]:
+            sql = target["rawSql"].lower()
+            # empresas_distintas é contagem distinta: somar entre UFs/CNAEs inflaria o número.
+            assert "sum(empresas_distintas)" not in sql or "group by" in sql, panel["title"]
+            if "empresas_distintas" in sql:
+                assert "count(distinct" not in sql
+    total_empresas = [
+        p for p in _data_panels(dash) if "dim_resumo_geral" in p["targets"][0]["rawSql"]
+    ]
+    assert len(total_empresas) == 1
+    assert (
+        total_empresas[0]["targets"][0]["rawSql"]
+        .strip()
+        .startswith('SELECT empresas_distintas AS "empresas"')
+    )
+
+
+def test_mart_dashboard_declares_units_and_baselines() -> None:
+    dash = _mart_dashboard()
+    for panel in _data_panels(dash):
+        defaults = panel["fieldConfig"]["defaults"]
+        if panel["type"] == "stat":
+            assert defaults["unit"] != "none", panel["title"]
+        if panel["type"] == "bargauge":
+            assert defaults["min"] == 0, f"bargauge {panel['title']} deve partir de zero"
+            assert defaults["unit"] != "none"
+
+    titles = {p["title"] for p in _data_panels(dash)}
+    assert any("vs média" in t for t in titles)
+    assert any("Variação" in t for t in titles)
+    assert any("Última carga" in t for t in titles)
+
+    text_panels = [p for p in dash["panels"] if p.get("type") == "text"]
+    assert len(text_panels) == 1
+    body = text_panels[0]["options"]["content"]
+    for needle in ("Aditividade", "Frescor", "Ausente", "All"):
+        assert needle in body
+
+
+def test_grafana_mounts_datasource_secret_and_mart_provider() -> None:
+    values = yaml.safe_load(GRAFANA_VALUES_YAML.read_text(encoding="utf-8"))
+
+    secret_mounts = {m["name"]: m for m in values["extraSecretMounts"]}
+    mount = secret_mounts["postgres-datasource"]
+    assert mount["secretName"] == DATASOURCE_AUTH_RESOURCE
+    assert mount["mountPath"] == "/etc/grafana/provisioning/datasources/postgres.yaml"
+
+    assert "mart.yaml" in values["dashboardProviders"]
+    assert values["dashboardsConfigMaps"]["mart"] == "cnpj-mart-dashboard"
+
+
+def test_grafana_datasource_secret_uses_readonly_role() -> None:
+    from cnpj_intel.lab.secrets import build_grafana_datasource_secret
+
+    password = "segredo-de-teste"  # noqa: S105 - fixture de teste, não credencial
+    payload = build_grafana_datasource_secret({"grafana-db-password": password})
+    datasource = yaml.safe_load(payload["postgres.yaml"])
+
+    assert datasource["apiVersion"] == 1
+    (entry,) = datasource["datasources"]
+    assert entry["uid"] == WAREHOUSE_DATASOURCE_UID
+    assert entry["type"] == "postgres"
+    assert entry["user"] == "grafana_ro"
+    assert entry["editable"] is False
+    assert entry["jsonData"]["database"] == "warehouse"
+    assert entry["jsonData"]["maxOpenConns"] <= 4
+    assert entry["secureJsonData"]["password"] == password
+    # A senha fica só no secureJsonData; o arquivo não a repete em claro fora dali.
+    assert payload["postgres.yaml"].count(password) == 1
+
+
+def test_postgres_bootstrap_creates_readonly_grafana_role() -> None:
+    warehouse_docs = _load_docs(REPO_ROOT / "infra" / "warehouse" / "postgres.yaml")
+    init = _find(warehouse_docs, kind="ConfigMap", name="postgres-init")
+    script = init["data"]["01-init.sh"]
+
+    assert "grafana_pw" in script
+    assert "CREATE ROLE grafana_ro" in script
+    assert "ALTER ROLE grafana_ro WITH LOGIN PASSWORD" in script
+    assert "default_transaction_read_only = on" in script
+    assert "GRANT SELECT ON ALL TABLES IN SCHEMA marts TO grafana_ro" in script
+    assert (
+        "ALTER DEFAULT PRIVILEGES FOR ROLE warehouse IN SCHEMA marts GRANT SELECT ON TABLES"
+        in script
+    )
+
+    deployment = _find(warehouse_docs, kind="Deployment", name="postgres")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item for item in container["env"]}
+    assert env["GRAFANA_DB_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "postgres-bootstrap",
+        "key": "grafana-password",
+    }
+
+
+def test_deploy_warehouse_applies_grafana_grants_for_existing_clusters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    from cnpj_intel.lab import deploy as lab_deploy
+    from cnpj_intel.lab.config import LabPaths
+    from cnpj_intel.lab.secrets import build_warehouse_secrets, ensure_local_secrets
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paths = LabPaths.from_root(root)
+        secrets = dict(ensure_local_secrets(root / "secrets"))
+        calls: list[list[str]] = []
+        inputs: list[str | None] = []
+
+        def fake_run_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(list(cmd))
+            text = kwargs.get("input_text")
+            inputs.append(text if isinstance(text, str) else None)
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(lab_deploy, "run_cmd", fake_run_cmd)
+        lab_deploy.ensure_grafana_readonly_role(paths, "pw-com'aspas")
+
+        assert calls
+        assert calls[0][:2] == ["kubectl", "--kubeconfig"]
+        assert calls[0][2] == str(paths.kubeconfig)
+        assert "psql" in calls[0]
+        sql = inputs[0] or ""
+        assert "CREATE ROLE grafana_ro" in sql
+        assert "pw-com''aspas" in sql, "aspas simples da senha precisam ser escapadas"
+        assert "GRANT SELECT ON ALL TABLES IN SCHEMA marts" in sql
+        assert build_warehouse_secrets(secrets)["postgres-bootstrap"]["grafana-password"]
+
+
+ALLOWED_RELATIONS = ("marts.", "raw.ingestion_runs", "information_schema.", "${")
+
+
+def test_mart_dashboard_only_reads_granted_relations() -> None:
+    """`grafana_ro` só tem SELECT em `marts.*` e `raw.ingestion_runs`.
+
+    Um painel apontando para `intermediate.*` renderiza "permission denied" em produção,
+    então o contrato fica no teste: nada fora do grant, nada de `select *`.
+    """
+    dash = _mart_dashboard()
+    for panel in _data_panels(dash):
+        sql = panel["targets"][0]["rawSql"]
+        assert "intermediate." not in sql, panel["title"]
+        assert "staging." not in sql, panel["title"]
+        assert "select *" not in sql.lower(), panel["title"]
+        ctes = {name.lower() for name in re.findall(r"\bwith\s+(\w+)\s+as\b", sql, re.IGNORECASE)}
+        ctes |= {name.lower() for name in re.findall(r",\s*(\w+)\s+as\s*\(", sql, re.IGNORECASE)}
+        for token in re.findall(r"\b(?:from|join)\s+([a-z_\.\"\$\{\}]+)", sql, re.IGNORECASE):
+            if token.lower() in ctes:
+                continue
+            assert token.startswith(ALLOWED_RELATIONS), f"{panel['title']}: {token}"

@@ -29,6 +29,7 @@ from cnpj_intel.lab.config import (
 from cnpj_intel.lab.secrets import (
     apply_k8s_secret,
     build_airflow_secrets,
+    build_grafana_datasource_secret,
     build_warehouse_secrets,
     ensure_local_secrets,
 )
@@ -115,7 +116,72 @@ def deploy_warehouse(paths: LabPaths, secrets: Mapping[str, str]) -> None:
     _kubectl(paths, ["apply", "-f", str(paths.root / "infra/warehouse/postgres.yaml")])
     _kubectl(paths, ["apply", "-f", str(paths.root / "infra/warehouse/whodb.yaml")])
     _rollout_status(paths, "data", "deployment/postgres")
+    ensure_grafana_readonly_role(paths, secrets["grafana-db-password"])
     _rollout_status(paths, "data", "deployment/whodb")
+
+
+GRAFANA_RO_SQL_TEMPLATE = """
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grafana_ro') THEN
+        CREATE ROLE grafana_ro LOGIN PASSWORD {password};
+    END IF;
+END
+$$;
+ALTER ROLE grafana_ro WITH LOGIN PASSWORD {password};
+ALTER ROLE grafana_ro SET default_transaction_read_only = on;
+ALTER ROLE grafana_ro SET statement_timeout = '30s';
+ALTER ROLE grafana_ro SET idle_in_transaction_session_timeout = '60s';
+GRANT CONNECT ON DATABASE warehouse TO grafana_ro;
+GRANT USAGE ON SCHEMA raw, marts TO grafana_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA marts TO grafana_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE warehouse IN SCHEMA marts GRANT SELECT ON TABLES TO grafana_ro;
+DO $$
+BEGIN
+    IF to_regclass('raw.ingestion_runs') IS NOT NULL THEN
+        GRANT SELECT ON raw.ingestion_runs TO grafana_ro;
+    END IF;
+END
+$$;
+"""
+
+
+def ensure_grafana_readonly_role(paths: LabPaths, password: str) -> None:
+    """Create/align the read-only `grafana_ro` role on an already initialized database.
+
+    The init script only runs on an empty PGDATA, so an existing lab needs the same
+    grants applied explicitly. Idempotent: safe to run on every `up`.
+    """
+    escaped = password.replace("'", "''")
+    try:
+        run_cmd(
+            [
+                "kubectl",
+                "--kubeconfig",
+                str(paths.kubeconfig),
+                "--context",
+                KUBE_CONTEXT,
+                "-n",
+                "data",
+                "exec",
+                "-i",
+                "deployment/postgres",
+                "--",
+                "psql",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "--username",
+                "postgres",
+                "--dbname",
+                "warehouse",
+                "--file",
+                "-",
+            ],
+            input_text=GRAFANA_RO_SQL_TEMPLATE.format(password=f"'{escaped}'"),
+            timeout=60,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise _cmd_err(exc, "grants do papel grafana_ro") from exc
 
 
 def deploy_airflow(
@@ -275,6 +341,13 @@ def deploy_observability(paths: LabPaths, secrets: Mapping[str, str]) -> None:
         "monitoring",
         "grafana-admin-auth",
         {"admin-user": "admin", "admin-password": secrets["grafana-admin-password"]},
+    )
+    apply_k8s_secret(
+        paths.kubeconfig,
+        KUBE_CONTEXT,
+        "monitoring",
+        "grafana-postgres-datasource",
+        build_grafana_datasource_secret(secrets),
     )
     helm_env = _helm_env(paths)
     try:

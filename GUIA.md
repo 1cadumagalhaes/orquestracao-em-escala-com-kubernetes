@@ -467,8 +467,21 @@ A observabilidade fecha o ciclo entre dados no warehouse e métricas/alertas em 
    - **CNPJ Mart** (`/d/cnpj-demo`): Estabelecimentos, Empresas distintas e Conflitos. No conjunto `demo` os três painéis exibem **`2 K`**, **`1 K`** e **`2`**.
    - **Airflow — Saúde & Execução** (`/d/airflow-health`): DAGs carregadas, erros de import, tempo de parse, tasks concluídas, asset updates, heartbeats, latência do scheduler, slots do `KubernetesExecutor`, pools e throughput — a saúde do orquestrador sem abrir a UI do Airflow.
    - **Kubernetes — Saúde do Cluster** (`/d/kubernetes-health`): nodes `Ready`, pods `Running`/`Pending`/`Failed`, containers `OOMKilled`, CPU e RAM por node e por namespace, top 10 pods por memória e restarts — tudo vindo de `kube-state-metrics` e do kubelet.
+   - **CNPJ — Mercado de Empresas** (`/d/cnpj-mart`): dashboard de **negócio**, lendo `marts` direto no Postgres (datasource `uid=cnpj-warehouse`, papel `grafana_ro`) com filtros `compet` e `uf`. Traz totais nacionais, ranking de UF com desvio vs. média, top CNAEs, porte, idade, matriz/filial, frescor da última carga e qualidade de vínculo.
 
-Valide as três métricas de saúde no Prometheus, o datasource, os **três dashboards** (`cnpj-demo`, `airflow-health`, `kubernetes-health`) e o disparo de alerta (gravando registro em `.local/alerts/alertas.log`):
+#### Dashboard de negócio: aditividade e frescor
+
+O painel `/d/cnpj-mart` existe para ensinar as duas armadilhas clássicas de BI sobre CNPJ:
+
+- **`estabelecimentos` e `ativos` somam livremente** por UF, CNAE ou porte.
+- **`empresas_distintas` não soma** entre recortes: a mesma empresa pode ter estabelecimentos em várias UFs. O total nacional vem de `marts.dim_resumo_geral` (uma linha por competência, calculada a partir de `int_empresas_consenso`); o painel por UF mostra o valor por linha e nunca é agregado.
+- **Taxas nunca são médias de taxas**: todo percentual é recalculado de numerador/denominador no recorte atual.
+- **`All` nos filtros** expande para a lista explícita de valores (`${compet:sqlstring}` / `${uf:sqlstring}`), então um filtro vazio não gera `IN ()`.
+- **Frescor:** o painel *Última carga da Receita* usa `raw.ingestion_runs.loaded_at`; enquanto a `cnpj_pipeline` não rodar em `mode=receita`, o número exibido continua sendo o do último mês carregado.
+
+O acesso é **somente leitura** por contrato: o papel `grafana_ro` nasce no `infra/warehouse/postgres.yaml` (init do banco) e é reaplicado por `cnpj-lab up` em clusters já inicializados, com `default_transaction_read_only=on`, `statement_timeout=30s` e `SELECT` apenas em `marts.*` e `raw.ingestion_runs` — nenhum painel alcança `staging`/`intermediate` (garantido por teste em `tests/test_observability.py`).
+
+Valide as três métricas de saúde no Prometheus, os datasources (`prometheus` e `cnpj-warehouse`), os **quatro dashboards** (`cnpj-demo`, `cnpj-mart`, `airflow-health`, `kubernetes-health`) e o disparo de alerta (gravando registro em `.local/alerts/alertas.log`):
 
 ```bash
 uv run cnpj-lab smoke --target observability
