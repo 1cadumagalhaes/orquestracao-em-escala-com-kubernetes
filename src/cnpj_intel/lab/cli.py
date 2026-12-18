@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Annotated, Literal
 
 import typer
@@ -248,7 +249,7 @@ def tailnet(
             "--modules",
             help="Módulos cujas portas serão publicadas (core, all ou lista separada por vírgula).",
         ),
-    ] = "core,observability",
+    ] = "core,observability,argo",
     off: Annotated[
         bool,
         typer.Option(
@@ -257,7 +258,7 @@ def tailnet(
         ),
     ] = False,
 ) -> None:
-    """Publicar Airflow, WhoDB, Grafana e Prometheus na tailnet via `tailscale serve`."""
+    """Publicar Airflow, WhoDB, Grafana, Prometheus e Argo CD na tailnet via `tailscale serve`."""
     try:
         ports = ports_for_modules(resolve_modules(modules))
         dns_name = tailnet_dns_name()
@@ -321,18 +322,47 @@ def status(
     typer.echo("\n=== Local Secrets ===")
     if not paths.secrets_dir.is_dir():
         typer.echo(f"(none generated yet under {paths.secrets_dir})")
-        return
+    else:
+        assert_no_symlinks(paths.local_dir, paths.secrets_dir)
+        for name in SECRET_GENERATORS:
+            secret_file = paths.secrets_dir / name
+            if secret_file.is_file():
+                assert_no_symlinks(secret_file)
+                if show_passwords:
+                    value = secret_file.read_text(encoding="utf-8").strip()
+                    typer.echo(f"- {name} ({secret_file}): {value}")
+                else:
+                    typer.echo(f"- {name}: {secret_file}")
 
-    assert_no_symlinks(paths.local_dir, paths.secrets_dir)
-    for name in SECRET_GENERATORS:
-        secret_file = paths.secrets_dir / name
-        if secret_file.is_file():
-            assert_no_symlinks(secret_file)
-            if show_passwords:
-                value = secret_file.read_text(encoding="utf-8").strip()
-                typer.echo(f"- {name} ({secret_file}): {value}")
-            else:
-                typer.echo(f"- {name}: {secret_file}")
+    argocd_secret = run_cmd(
+        [
+            *base,
+            "-n",
+            "argocd",
+            "get",
+            "secret",
+            "argocd-initial-admin-secret",
+            "-o",
+            "jsonpath={.data.password}",
+        ],
+        check=False,
+        timeout=10,
+    )
+    encoded = (argocd_secret.stdout or "").strip()
+    if argocd_secret.returncode == 0 and encoded:
+        if show_passwords:
+            try:
+                decoded = base64.b64decode(encoded).decode("utf-8").strip()
+            except (ValueError, UnicodeDecodeError):
+                decoded = encoded
+            typer.echo(
+                "- argocd-admin-password (secret argocd/argocd-initial-admin-secret, "
+                f"user=admin): {decoded}"
+            )
+        else:
+            typer.echo(
+                "- argocd-admin-password: secret argocd/argocd-initial-admin-secret (user=admin)"
+            )
 
 
 if __name__ == "__main__":

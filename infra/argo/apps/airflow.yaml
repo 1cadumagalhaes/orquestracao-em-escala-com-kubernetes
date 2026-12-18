@@ -1,0 +1,33 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cnpj-airflow
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: cnpj-intel
+    app.kubernetes.io/owner: cnpj-intel
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: cnpj-intel
+  sources:
+    - repoURL: https://airflow.apache.org
+      chart: airflow
+      targetRevision: "1.22.0"
+      helm:
+        releaseName: airflow
+        valueFiles:
+          - $values/infra/airflow/values.yaml
+    - repoURL: https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: airflow
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cnpj-platform
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: argocd
+    app.kubernetes.io/owner: cnpj-intel
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/1cadumagalhaes/orquestracao-em-escala-com-kubernetes.git
+    targetRevision: main
+    path: infra/argo/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

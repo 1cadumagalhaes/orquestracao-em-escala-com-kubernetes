@@ -12,6 +12,7 @@ MODULE_PORTS: dict[str, tuple[int, ...]] = {
     "warehouse": (18081,),
     "airflow": (18080,),
     "observability": (13000, 19090),
+    "argo": (18443,),
 }
 
 PORT_LABELS: dict[int, str] = {
@@ -19,6 +20,7 @@ PORT_LABELS: dict[int, str] = {
     18081: "WhoDB",
     13000: "Grafana",
     19090: "Prometheus",
+    18443: "Argo CD UI",
 }
 
 
@@ -32,7 +34,7 @@ def ports_for_modules(modules: Sequence[str]) -> list[int]:
     if not ports:
         raise LabError(
             "Nenhum módulo selecionado publica porta na tailnet; "
-            "use --modules airflow,warehouse,observability"
+            "use --modules airflow,warehouse,observability,argo"
         )
     return ports
 

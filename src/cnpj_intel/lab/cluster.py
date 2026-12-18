@@ -368,6 +368,7 @@ def build_and_push_image(root: Path) -> str:
 
     reg_ref = f"{REGISTRY_HOST}:{REGISTRY_PORT}/{IMAGE_NAME}:{tag}"
     local_ref = f"localhost:{REGISTRY_PORT}/{IMAGE_NAME}:{tag}"
+    latest_ref = f"localhost:{REGISTRY_PORT}/{IMAGE_NAME}:latest"
 
     try:
         run_cmd(
@@ -380,12 +381,17 @@ def build_and_push_image(root: Path) -> str:
                 reg_ref,
                 "-t",
                 local_ref,
+                "-t",
+                f"{REGISTRY_HOST}:{REGISTRY_PORT}/{IMAGE_NAME}:latest",
+                "-t",
+                latest_ref,
                 str(root),
             ],
             capture=False,
             timeout=900,
         )
         run_cmd(["docker", "push", local_ref], capture=False, timeout=300)
+        run_cmd(["docker", "push", latest_ref], capture=False, timeout=300)
     except subprocess.CalledProcessError as exc:
         raise _format_cmd_error(exc, "docker build/push") from exc
 

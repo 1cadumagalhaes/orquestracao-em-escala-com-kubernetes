@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from cnpj_intel.lab import cli as lab_cli
+from cnpj_intel.lab import cluster as lab_cluster
 from cnpj_intel.lab import deploy as lab_deploy
 from cnpj_intel.lab import smoke as lab_smoke
 from cnpj_intel.lab import tailnet as lab_tailnet
-from cnpj_intel.lab.cluster import render_k3d_config
-from cnpj_intel.lab.config import LabError, LabPaths, repo_identity
-from cnpj_intel.lab.deploy import VALID_MODULES, deploy_airflow, resolve_modules
+from cnpj_intel.lab.cluster import build_and_push_image, render_k3d_config
+from cnpj_intel.lab.config import LOCAL_URLS, LabError, LabPaths, repo_identity
+from cnpj_intel.lab.deploy import VALID_MODULES, deploy_airflow, deploy_argo, resolve_modules
 from cnpj_intel.lab.preflight import (
+    DEFAULT_PORTS,
     check_binaries,
     check_docker_daemon,
     check_inotify,
@@ -31,8 +36,10 @@ from cnpj_intel.lab.secrets import (
     ensure_local_secrets,
 )
 from cnpj_intel.lab.smoke import (
+    EXPECTED_ARGOCD_APPS,
     SMOKE_TARGETS,
     run_native_backfill,
+    smoke_argo,
     smoke_backfill,
     smoke_observability,
 )
@@ -772,7 +779,7 @@ def test_ports_for_modules_follows_requested_order() -> None:
 
 def test_ports_for_modules_rejects_modules_without_ports() -> None:
     with pytest.raises(LabError, match="Nenhum módulo selecionado"):
-        ports_for_modules(["keda", "argo"])
+        ports_for_modules(["keda", "fundamentals"])
 
 
 def test_tailnet_dns_name_strips_trailing_dot(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,3 +861,245 @@ def test_tailnet_urls_labels_known_ports() -> None:
         ("Grafana", "https://host.ts.net:13000"),
         ("porta 9999", "https://host.ts.net:9999"),
     ]
+
+
+def test_argo_cd_ui_url_port_and_tailnet_mapping() -> None:
+    assert ("Argo CD UI", "http://127.0.0.1:18443") in LOCAL_URLS
+    assert 18443 in DEFAULT_PORTS
+    assert ports_for_modules(["argo"]) == [18443]
+    assert tailnet_urls([18443], "host.ts.net") == [("Argo CD UI", "https://host.ts.net:18443")]
+
+
+def test_build_and_push_image_pushes_latest_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "dags").mkdir()
+    commands: list[list[str]] = []
+
+    def fake_run_cmd(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if cmd[:1] == ["git"] and "--short" in cmd:
+            return _proc(0, stdout="abc1234\n")
+        return _proc(0)
+
+    monkeypatch.setattr(lab_cluster, "run_cmd", fake_run_cmd)
+
+    tag = build_and_push_image(tmp_path)
+
+    assert tag == "abc1234"
+    build_cmd = next(cmd for cmd in commands if cmd[:2] == ["docker", "build"])
+    reg_latest = "k3d-cnpj-registry.localhost:5111/cnpj-intel-airflow:latest"
+    local_latest = "localhost:5111/cnpj-intel-airflow:latest"
+    build_tags = [build_cmd[i + 1] for i, flag in enumerate(build_cmd) if flag == "-t"]
+    assert reg_latest in build_tags
+    assert local_latest in build_tags
+    pushes = [cmd[2] for cmd in commands if cmd[:2] == ["docker", "push"]]
+    assert "localhost:5111/cnpj-intel-airflow:abc1234" in pushes
+    assert local_latest in pushes
+
+
+def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    secrets = ensure_local_secrets(tmp_path / "secrets")
+    namespaces: list[str] = []
+    kubectl_args: list[list[str]] = []
+    rollouts: list[tuple[str, str]] = []
+    applied_secrets: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        lab_deploy,
+        "_ensure_namespace",
+        lambda _paths, ns, **_kw: namespaces.append(ns),
+    )
+    monkeypatch.setattr(
+        lab_deploy,
+        "_kubectl",
+        lambda _paths, args, **_kw: kubectl_args.append(list(args)) or _proc(0, stdout=""),
+    )
+    monkeypatch.setattr(
+        lab_deploy,
+        "_rollout_status",
+        lambda _paths, ns, resource, **_kw: rollouts.append((ns, resource)),
+    )
+    monkeypatch.setattr(
+        lab_deploy,
+        "apply_k8s_secret",
+        lambda _kc, _ctx, ns, name, _data: applied_secrets.append((ns, name)),
+    )
+    frozen = tmp_path / "argocd-install.yaml"
+    frozen.write_text("apiVersion: v1\nkind: Namespace\n", encoding="utf-8")
+    monkeypatch.setattr(lab_deploy, "_fetch_argocd_manifest", lambda _paths: frozen)
+
+    deploy_argo(paths, secrets)
+
+    assert namespaces[:2] == ["argocd", "argo"]
+    assert namespaces[2:] == ["data", "airflow", "monitoring"]
+    by_ns: dict[str, list[str]] = {}
+    for ns, name in applied_secrets:
+        by_ns.setdefault(ns, []).append(name)
+    assert set(by_ns["data"]) == {"postgres-bootstrap", "whodb-profiles"}
+    assert set(by_ns["airflow"]) == {
+        "airflow-metadata",
+        "airflow-warehouse-conn",
+        "airflow-admin-auth",
+        "airflow-fernet",
+        "airflow-api-secret",
+        "airflow-jwt-secret",
+        "airflow-webserver-secret",
+    }
+    assert by_ns["monitoring"] == ["grafana-admin-auth", "grafana-postgres-datasource"]
+
+    applied_files = [
+        args[args.index("-f") + 1] for args in kubectl_args if "apply" in args and "-f" in args
+    ]
+    assert any(Path(item).name == "argocd-ui.yaml" for item in applied_files)
+    assert any(Path(item).name == "root-app.yaml" for item in applied_files)
+    assert [
+        "-n",
+        "argocd",
+        "rollout",
+        "restart",
+        "deployment/argocd-server",
+    ] in kubectl_args
+    assert rollouts == [
+        ("argocd", "deployment/argocd-server"),
+        ("argocd", "statefulset/argocd-application-controller"),
+    ]
+
+
+def test_deploy_argo_generates_secrets_when_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    applied_secrets: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(lab_deploy, "_ensure_namespace", lambda _paths, _ns, **_kw: None)
+    monkeypatch.setattr(lab_deploy, "_kubectl", lambda _paths, _args, **_kw: _proc(0, stdout=""))
+    monkeypatch.setattr(lab_deploy, "_rollout_status", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        lab_deploy,
+        "apply_k8s_secret",
+        lambda _kc, _ctx, ns, name, _data: applied_secrets.append((ns, name)),
+    )
+    frozen = tmp_path / "argocd-install.yaml"
+    frozen.write_text("apiVersion: v1\nkind: Namespace\n", encoding="utf-8")
+    monkeypatch.setattr(lab_deploy, "_fetch_argocd_manifest", lambda _paths: frozen)
+
+    deploy_argo(paths)
+
+    assert (paths.secrets_dir / "grafana-admin-password").is_file()
+    assert ("monitoring", "grafana-admin-auth") in applied_secrets
+
+
+def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    urls: list[str] = []
+    kubectl_calls: list[list[str]] = []
+
+    class FakeClient:
+        def __init__(self, *_args: object, timeout: float = 4.0, **_kwargs: object) -> None:
+            assert timeout == 4.0
+            assert "verify" not in _kwargs
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def get(self, url: str) -> _FakeResponse:
+            urls.append(url)
+            if url == "http://127.0.0.1:18443/healthz?full=true":
+                return _FakeResponse({}, status_code=200)
+            if url == "http://127.0.0.1:18443/api/version":
+                return _FakeResponse({"Version": "3.6.4"})
+            raise AssertionError(f"unexpected URL: {url}")
+
+    def fake_kubectl(
+        _paths: LabPaths, args: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        kubectl_calls.append(list(args))
+        if args[:2] == ["get", "applications.argoproj.io"]:
+            items = [{"metadata": {"name": name}} for name in sorted(EXPECTED_ARGOCD_APPS)]
+            return _proc(0, stdout=json.dumps({"items": items}))
+        if args[:1] == ["create"]:
+            return _proc(0, stdout=json.dumps({"metadata": {"name": "argo-smoke-1"}}))
+        if args[:2] == ["get", "workflow"]:
+            return _proc(0, stdout="Succeeded")
+        if args[:2] == ["get", "pods"]:
+            return _proc(0, stdout="argo-smoke-1-pod")
+        if args[:1] == ["logs"]:
+            return _proc(0, stdout="argo-workflows-local-proof: ok\n")
+        raise AssertionError(f"unexpected kubectl args: {args}")
+
+    monkeypatch.setattr(lab_smoke.httpx, "Client", FakeClient)
+    monkeypatch.setattr(lab_smoke, "_kubectl", fake_kubectl)
+    monkeypatch.setattr(lab_smoke.time, "sleep", lambda _s: None)
+
+    summary = smoke_argo(paths)
+
+    assert urls == [
+        "http://127.0.0.1:18443/healthz?full=true",
+        "http://127.0.0.1:18443/api/version",
+    ]
+    assert any(call[:2] == ["get", "applications.argoproj.io"] for call in kubectl_calls)
+    assert not any("port-forward" in call for call in kubectl_calls)
+    assert "3.6.4" in summary
+    assert "6 Apps present" in summary
+    assert "argo-smoke-1 Succeeded" in summary
+
+    def missing_app_kubectl(
+        _paths: LabPaths, args: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["get", "applications.argoproj.io"]:
+            items = [
+                {"metadata": {"name": name}}
+                for name in sorted(EXPECTED_ARGOCD_APPS - {"cnpj-grafana"})
+            ]
+            return _proc(0, stdout=json.dumps({"items": items}))
+        raise AssertionError(args)
+
+    monkeypatch.setattr(lab_smoke, "_kubectl", missing_app_kubectl)
+    with pytest.raises(LabError, match="cnpj-grafana"):
+        smoke_argo(paths)
+
+
+def test_status_show_passwords_decodes_argocd_admin_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = LabPaths.from_root(tmp_path)
+    paths.secrets_dir.mkdir(parents=True, exist_ok=True)
+    encoded = base64.b64encode(b"s3cr3t-argo\n").decode("ascii")
+    calls: list[list[str]] = []
+
+    def fake_run_cmd(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        if "argocd-initial-admin-secret" in cmd:
+            return _proc(0, stdout=encoded)
+        return _proc(0, stdout="")
+
+    monkeypatch.setattr(lab_cli.LabPaths, "from_root", lambda _root=None: paths)
+    monkeypatch.setattr(lab_cli, "verify_kubeconfig", lambda _kc: None)
+    monkeypatch.setattr(lab_cli, "run_cmd", fake_run_cmd)
+
+    runner = CliRunner()
+    env = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "xterm-256color"}
+    shown = runner.invoke(lab_cli.app, ["status", "--show-passwords"], env=env)
+    assert shown.exit_code == 0, shown.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", shown.stdout)
+    assert (
+        "- argocd-admin-password (secret argocd/argocd-initial-admin-secret, user=admin): "
+        "s3cr3t-argo" in plain
+    )
+    assert "- Argo CD UI: http://127.0.0.1:18443" in plain
+
+    hidden = runner.invoke(lab_cli.app, ["status"], env=env)
+    assert hidden.exit_code == 0, hidden.output
+    plain_hidden = re.sub(r"\x1b\[[0-9;]*m", "", hidden.stdout)
+    assert "secret argocd/argocd-initial-admin-secret (user=admin)" in plain_hidden
+    assert "s3cr3t-argo" not in plain_hidden
+    assert any("argocd-initial-admin-secret" in cmd for cmd in calls)
