@@ -907,22 +907,32 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
     kubectl_args: list[list[str]] = []
     rollouts: list[tuple[str, str]] = []
     applied_secrets: list[tuple[str, str]] = []
+    events: list[str] = []
+
+    def fake_kubectl(
+        _paths: LabPaths, args: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        kubectl_args.append(list(args))
+        if "rollout" in args and "restart" in args:
+            events.append("restart argocd-server")
+        elif args[:1] == ["wait"]:
+            namespace = args[args.index("-n") + 1]
+            events.append(f"wait {namespace} deployments available")
+        elif args[:1] == ["apply"] and "-f" in args:
+            events.append("apply " + Path(args[args.index("-f") + 1]).name)
+        return _proc(0, stdout="")
+
+    def fake_rollout(_paths: LabPaths, namespace: str, resource: str, **_kwargs: object) -> None:
+        rollouts.append((namespace, resource))
+        events.append(f"rollout {namespace}/{resource}")
 
     monkeypatch.setattr(
         lab_deploy,
         "_ensure_namespace",
         lambda _paths, ns, **_kw: namespaces.append(ns),
     )
-    monkeypatch.setattr(
-        lab_deploy,
-        "_kubectl",
-        lambda _paths, args, **_kw: kubectl_args.append(list(args)) or _proc(0, stdout=""),
-    )
-    monkeypatch.setattr(
-        lab_deploy,
-        "_rollout_status",
-        lambda _paths, ns, resource, **_kw: rollouts.append((ns, resource)),
-    )
+    monkeypatch.setattr(lab_deploy, "_kubectl", fake_kubectl)
+    monkeypatch.setattr(lab_deploy, "_rollout_status", fake_rollout)
     monkeypatch.setattr(
         lab_deploy,
         "apply_k8s_secret",
@@ -963,10 +973,31 @@ def test_deploy_argo_applies_platform_secrets_ui_and_root_app(
         "restart",
         "deployment/argocd-server",
     ] in kubectl_args
+    ui_args = next(
+        args
+        for args in kubectl_args
+        if args[:1] == ["apply"]
+        and "-f" in args
+        and Path(args[args.index("-f") + 1]).name == "argocd-ui.yaml"
+    )
+    assert "--server-side" in ui_args
+    assert "--force-conflicts" in ui_args
     assert rollouts == [
         ("argocd", "deployment/argocd-server"),
         ("argocd", "statefulset/argocd-application-controller"),
+        ("argocd", "deployment/argocd-server"),
     ]
+    ui_idx = events.index("apply argocd-ui.yaml")
+    restart_idx = events.index("restart argocd-server")
+    root_idx = events.index("apply root-app.yaml")
+    server_rollouts = [
+        idx
+        for idx, event in enumerate(events)
+        if event == "rollout argocd/deployment/argocd-server"
+    ]
+    assert len(server_rollouts) == 2
+    assert server_rollouts[0] < ui_idx < restart_idx < server_rollouts[1] < root_idx
+    assert events.index("rollout argocd/statefulset/argocd-application-controller") < ui_idx
 
 
 def test_deploy_argo_generates_secrets_when_omitted(
@@ -998,7 +1029,12 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
 ) -> None:
     paths = LabPaths.from_root(tmp_path)
     urls: list[str] = []
+    posts: list[tuple[str, object]] = []
     kubectl_calls: list[list[str]] = []
+    plain = "s3cr3t-argo"
+    encoded_secret = base64.b64encode(plain.encode("utf-8")).decode("ascii")
+    login_status = 200
+    login_payload: object = {"token": "tok-abc"}
 
     class FakeClient:
         def __init__(self, *_args: object, timeout: float = 4.0, **_kwargs: object) -> None:
@@ -1019,25 +1055,45 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
                 return _FakeResponse({"Version": "3.6.4"})
             raise AssertionError(f"unexpected URL: {url}")
 
-    def fake_kubectl(
-        _paths: LabPaths, args: list[str], **_kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        kubectl_calls.append(list(args))
-        if args[:2] == ["get", "applications.argoproj.io"]:
-            items = [{"metadata": {"name": name}} for name in sorted(EXPECTED_ARGOCD_APPS)]
-            return _proc(0, stdout=json.dumps({"items": items}))
-        if args[:1] == ["create"]:
-            return _proc(0, stdout=json.dumps({"metadata": {"name": "argo-smoke-1"}}))
-        if args[:2] == ["get", "workflow"]:
-            return _proc(0, stdout="Succeeded")
-        if args[:2] == ["get", "pods"]:
-            return _proc(0, stdout="argo-smoke-1-pod")
-        if args[:1] == ["logs"]:
-            return _proc(0, stdout="argo-workflows-local-proof: ok\n")
-        raise AssertionError(f"unexpected kubectl args: {args}")
+        def post(self, url: str, json: object = None) -> _FakeResponse:
+            posts.append((url, json))
+            return _FakeResponse(login_payload, status_code=login_status)
+
+    def make_kubectl(
+        missing_app: str | None = None,
+        raw_stdout: str = encoded_secret,
+    ):
+        def fake_kubectl(
+            _paths: LabPaths, args: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            kubectl_calls.append(list(args))
+            if args[:3] == ["-n", "argocd", "get"] and args[3:5] == [
+                "secret",
+                "argocd-initial-admin-secret",
+            ]:
+                return _proc(0, stdout=raw_stdout)
+            if args[:2] == ["get", "applications.argoproj.io"]:
+                names = (
+                    set(EXPECTED_ARGOCD_APPS) - {missing_app}
+                    if missing_app
+                    else set(EXPECTED_ARGOCD_APPS)
+                )
+                items = [{"metadata": {"name": name}} for name in sorted(names)]
+                return _proc(0, stdout=json.dumps({"items": items}))
+            if args[:1] == ["create"]:
+                return _proc(0, stdout=json.dumps({"metadata": {"name": "argo-smoke-1"}}))
+            if args[:2] == ["get", "workflow"]:
+                return _proc(0, stdout="Succeeded")
+            if args[:2] == ["get", "pods"]:
+                return _proc(0, stdout="argo-smoke-1-pod")
+            if args[:1] == ["logs"]:
+                return _proc(0, stdout="argo-workflows-local-proof: ok\n")
+            raise AssertionError(f"unexpected kubectl args: {args}")
+
+        return fake_kubectl
 
     monkeypatch.setattr(lab_smoke.httpx, "Client", FakeClient)
-    monkeypatch.setattr(lab_smoke, "_kubectl", fake_kubectl)
+    monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl())
     monkeypatch.setattr(lab_smoke.time, "sleep", lambda _s: None)
 
     summary = smoke_argo(paths)
@@ -1046,25 +1102,45 @@ def test_smoke_argo_checks_http_18443_six_apps_and_workflow(
         "http://127.0.0.1:18443/healthz?full=true",
         "http://127.0.0.1:18443/api/version",
     ]
+    assert posts == [
+        (
+            "http://127.0.0.1:18443/api/v1/session",
+            {"username": "admin", "password": plain},
+        )
+    ]
     assert any(call[:2] == ["get", "applications.argoproj.io"] for call in kubectl_calls)
+    assert any(
+        call[:3] == ["-n", "argocd", "get"] and "argocd-initial-admin-secret" in call
+        for call in kubectl_calls
+    )
     assert not any("port-forward" in call for call in kubectl_calls)
     assert "3.6.4" in summary
     assert "6 Apps present" in summary
     assert "argo-smoke-1 Succeeded" in summary
 
-    def missing_app_kubectl(
-        _paths: LabPaths, args: list[str], **_kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        if args[:2] == ["get", "applications.argoproj.io"]:
-            items = [
-                {"metadata": {"name": name}}
-                for name in sorted(EXPECTED_ARGOCD_APPS - {"cnpj-grafana"})
-            ]
-            return _proc(0, stdout=json.dumps({"items": items}))
-        raise AssertionError(args)
-
-    monkeypatch.setattr(lab_smoke, "_kubectl", missing_app_kubectl)
+    monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl(missing_app="cnpj-grafana"))
     with pytest.raises(LabError, match="cnpj-grafana"):
+        smoke_argo(paths)
+
+    monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl())
+    login_status = 401
+    login_payload = {"message": "invalid credentials"}
+    with pytest.raises(LabError, match="HTTP 401") as excinfo:
+        smoke_argo(paths)
+    assert plain not in str(excinfo.value)
+
+    login_status = 200
+    login_payload = {"token": ""}
+    with pytest.raises(LabError, match="session token") as excinfo:
+        smoke_argo(paths)
+    assert plain not in str(excinfo.value)
+
+    login_payload = {"token": "tok-abc"}
+    monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl(raw_stdout=""))
+    with pytest.raises(LabError, match="no password data"):
+        smoke_argo(paths)
+    monkeypatch.setattr(lab_smoke, "_kubectl", make_kubectl(raw_stdout="@@not-base64@@"))
+    with pytest.raises(LabError, match="not valid base64"):
         smoke_argo(paths)
 
 

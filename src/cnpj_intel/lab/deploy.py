@@ -492,8 +492,6 @@ def deploy_argo(paths: LabPaths, secrets: Mapping[str, str] | None = None) -> No
         timeout=180,
     )
     _kubectl(paths, ["apply", "-f", str(paths.root / "infra/argo/executor-rbac.yaml")])
-    _kubectl(paths, ["apply", "-f", str(paths.root / "infra/argo/argocd-ui.yaml")])
-    _kubectl(paths, ["-n", "argocd", "rollout", "restart", "deployment/argocd-server"])
 
     _kubectl(
         paths,
@@ -510,6 +508,20 @@ def deploy_argo(paths: LabPaths, secrets: Mapping[str, str] | None = None) -> No
     )
     _rollout_status(paths, "argocd", "deployment/argocd-server")
     _rollout_status(paths, "argocd", "statefulset/argocd-application-controller")
+
+    _kubectl(
+        paths,
+        [
+            "apply",
+            "--server-side",
+            "--force-conflicts",
+            "-f",
+            str(paths.root / "infra/argo/argocd-ui.yaml"),
+        ],
+    )
+    _kubectl(paths, ["-n", "argocd", "rollout", "restart", "deployment/argocd-server"])
+    _rollout_status(paths, "argocd", "deployment/argocd-server")
+
     _kubectl(
         paths,
         ["wait", "--for=condition=Available", "deployment", "--all", "-n", "argo", "--timeout=5m"],

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 import subprocess
@@ -750,6 +751,43 @@ def smoke_argo(paths: LabPaths) -> str:
         ver_resp.raise_for_status()
         ver_data = ver_resp.json()
         api_version = str(ver_data.get("Version") or ver_data.get("version") or "unknown")
+
+        encoded_password = _kubectl(
+            paths,
+            [
+                "-n",
+                "argocd",
+                "get",
+                "secret",
+                "argocd-initial-admin-secret",
+                "-o",
+                "jsonpath={.data.password}",
+            ],
+        ).stdout.strip()
+        if not encoded_password:
+            raise LabError("Argo CD secret argocd/argocd-initial-admin-secret has no password data")
+        try:
+            password = base64.b64decode(encoded_password, validate=True).decode("utf-8")
+        except ValueError as exc:
+            raise LabError(
+                "Argo CD secret argocd/argocd-initial-admin-secret is not valid base64"
+            ) from exc
+        if not password:
+            raise LabError("Argo CD initial admin password is empty")
+
+        login_resp = client.post(
+            "http://127.0.0.1:18443/api/v1/session",
+            json={"username": "admin", "password": password},
+        )
+        if login_resp.status_code != 200:
+            raise LabError(f"Argo CD login failed with HTTP {login_resp.status_code}")
+        try:
+            login_data = login_resp.json()
+        except ValueError as exc:
+            raise LabError("Argo CD login response was not valid JSON") from exc
+        token = login_data.get("token") if isinstance(login_data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise LabError("Argo CD login response did not include a session token")
 
     apps_payload = json.loads(
         _kubectl(
